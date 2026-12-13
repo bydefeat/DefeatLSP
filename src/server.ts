@@ -111,7 +111,7 @@ export function diagnostics(d: Doc, allowUnsafe = false) {
       range: rangeOf(d, r, e.span?.start ?? 0, e.span?.end ?? r.source.length),
       severity: 1,
       source: "defeatscript",
-      message: e.message.replace(/ \(at \d+:\d+\)$/, ""),
+      message: e.reason,
     }))
   })
 }
