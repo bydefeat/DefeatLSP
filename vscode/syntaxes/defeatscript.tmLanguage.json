@@ -1,0 +1,36 @@
+{
+  "name": "DefeatScript",
+  "scopeName": "source.defeatscript",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#escape" },
+        { "include": "#call" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "comment": {
+      "begin": "\\$c\\[",
+      "end": "\\]",
+      "name": "comment.block.defeatscript",
+      "patterns": [{ "include": "#escape" }, { "include": "#nested" }]
+    },
+    "nested": { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#escape" }, { "include": "#nested" }] },
+    "escape": { "match": "\\\\.", "name": "constant.character.escape.defeatscript" },
+    "call": {
+      "match": "(\\$[!#]{0,2}[A-Za-z_][A-Za-z0-9_]*)((?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "1": { "name": "entity.name.function.defeatscript" },
+        "2": { "name": "variable.other.property.defeatscript" }
+      }
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": "[\\[\\]]", "name": "punctuation.section.brackets.defeatscript" },
+        { "match": ";", "name": "punctuation.separator.arguments.defeatscript" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@bydefeat/lsp",
+  "version": "0.0.0",
+  "description": "Language server for DefeatScript",
+  "type": "module",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "bin": {
+    "defeatscript-lsp": "dist/server.mjs"
+  },
+  "workspaces": [
+    "vscode"
+  ],
+  "scripts": {
+    "build": "bun build src/main.ts --target node --format esm --outfile dist/server.mjs && bun run --cwd vscode build",
+    "test": "bun test",
+    "typecheck": "tsc",
+    "lint": "biome check ."
+  },
+  "dependencies": {
+    "@bydefeat/defeatscript": "file:../DefeatScript"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}
