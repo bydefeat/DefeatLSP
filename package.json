@@ -5,6 +5,7 @@
   "type": "module",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
+  "repository": "github:bydefeat/DefeatLSP",
   "bin": {
     "defeatscript-lsp": "dist/server.mjs"
   },

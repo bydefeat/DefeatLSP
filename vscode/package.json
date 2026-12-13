@@ -6,6 +6,7 @@
   "publisher": "bydefeat",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
+  "repository": "github:bydefeat/DefeatLSP",
   "engines": {
     "vscode": "^1.90.0"
   },
