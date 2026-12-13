@@ -105,3 +105,61 @@ test("go to definition of local functions", () => {
   expect(loc?.range.end).toEqual(pos(text, "greet", 5))
   expect(definition(d, pos(text, "Hi"))).toBeNull()
 })
+
+test("JS escapes, astral code points and CRLF continuations keep ranges aligned", () => {
+  const text = 'const a = { code: "\\x41\\u{1F600}\\\r\n$sendd[1]" }'
+  const d = doc("file:///e.ts", text)
+  expect(regions(d)[0]?.source).toBe("A\u{1F600}$sendd[1]")
+  expect(diagnostics(d)[0]?.range.start).toEqual(pos(text, "$sendd"))
+  expect(regions(doc("file:///e.ts", 'x = { code: "\\u{110000}$round[1]" }'))[0]?.source).toBe("$round[1]")
+})
+
+test("offsetAt clamps a character past the line end to that line", () => {
+  expect(offsetAt("ab\r\ncd", { line: 0, character: 99 })).toBe(2)
+  expect(offsetAt("ab\ncd", { line: 0, character: 99 })).toBe(2)
+  expect(offsetAt("ab\ncd", { line: 1, character: 99 })).toBe(5)
+})
+
+const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+
+const session = async (input: (string | Uint8Array)[]) => {
+  const proc = Bun.spawn(["bun", `${import.meta.dir}/../src/main.ts`], { stdin: "pipe", stdout: "pipe" })
+  for (const part of input) {
+    proc.stdin.write(part)
+    await proc.stdin.flush()
+    await Bun.sleep(20)
+  }
+  proc.stdin.end()
+  const out = await new Response(proc.stdout).text()
+  const messages = out
+    .split(/Content-Length: \d+\r\n\r\n/)
+    .filter(Boolean)
+    .map((m) => JSON.parse(m))
+  return { code: await proc.exited, messages }
+}
+
+test("framing counts bytes, survives bad messages and exits per shutdown state", async () => {
+  const open = frame(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri: "file:///a.ds", languageId: "defeatscript", text: "é😀 $sendd[x]" } },
+    }),
+  )
+  const bytes = new TextEncoder().encode(open)
+  const cut = open.indexOf("é") + 30
+  const { code, messages } = await session([
+    bytes.subarray(0, cut),
+    bytes.subarray(cut),
+    frame("{not json"),
+    frame("null"),
+    frame(JSON.stringify({ jsonrpc: "2.0", id: 7, result: null })),
+    frame(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "toString" })),
+    frame(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "shutdown" })),
+    frame(JSON.stringify({ jsonrpc: "2.0", method: "exit" })),
+  ])
+  expect(messages[0].params.diagnostics[0].range.start).toEqual({ line: 0, character: 4 })
+  expect(messages.slice(1).map((m) => m.error?.code ?? m.result)).toEqual([-32700, -32601, null])
+  expect(code).toBe(0)
+  expect((await session([frame(JSON.stringify({ jsonrpc: "2.0", method: "exit" }))])).code).toBe(1)
+})

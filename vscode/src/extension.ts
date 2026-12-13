@@ -1,11 +1,11 @@
 import { join } from "node:path"
 import { type ExtensionContext, workspace } from "vscode"
-import { LanguageClient } from "vscode-languageclient/node"
+import { LanguageClient, TransportKind } from "vscode-languageclient/node"
 
 let client: LanguageClient | undefined
 
 export function activate(context: ExtensionContext) {
-  const server = { command: "node", args: [join(context.extensionPath, "dist", "server.mjs")] }
+  const server = { module: join(context.extensionPath, "dist", "server.mjs"), transport: TransportKind.stdio }
   client = new LanguageClient(
     "defeatscript",
     "DefeatScript",

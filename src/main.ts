@@ -8,6 +8,7 @@ interface Message {
 
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
+let shutdown = false
 
 const send = (msg: object) => {
   const body = JSON.stringify({ jsonrpc: "2.0", ...msg })
@@ -41,7 +42,10 @@ const requests: Record<string, (p: any) => unknown> = {
       serverInfo: { name: "defeatscript-lsp" },
     }
   },
-  shutdown: () => null,
+  shutdown: () => {
+    shutdown = true
+    return null
+  },
   "textDocument/completion": (p) => at(p, completion),
   "textDocument/hover": (p) => at(p, hover),
   "textDocument/signatureHelp": (p) => at(p, signatureHelp),
@@ -49,7 +53,7 @@ const requests: Record<string, (p: any) => unknown> = {
 }
 
 const notifications: Record<string, (p: any) => void> = {
-  exit: () => process.exit(0),
+  exit: () => process.exit(shutdown ? 0 : 1),
   "textDocument/didOpen": ({ textDocument: t }) => {
     docs.set(t.uri, doc(t.uri, t.text, t.languageId))
     publish(t.uri)
@@ -67,9 +71,12 @@ const notifications: Record<string, (p: any) => void> = {
 }
 
 const handle = (msg: Message) => {
+  const method = msg.method
+  if (!method) return
   try {
-    if (msg.id === undefined) return notifications[msg.method ?? ""]?.(msg.params)
-    const fn = requests[msg.method ?? ""]
+    const own = <T>(table: Record<string, T>) => (Object.hasOwn(table, method) ? table[method] : undefined)
+    if (msg.id === undefined) return own(notifications)?.(msg.params)
+    const fn = own(requests)
     if (!fn) return send({ id: msg.id, error: { code: -32601, message: `Unhandled method ${msg.method}` } })
     send({ id: msg.id, result: fn(msg.params) ?? null })
   } catch (e) {
@@ -88,6 +95,13 @@ process.stdin.on("data", (chunk: Buffer) => {
     if (buf.length < head + 4 + length) return
     const body = buf.subarray(head + 4, head + 4 + length).toString()
     buf = buf.subarray(head + 4 + length)
-    handle(JSON.parse(body))
+    let msg: unknown
+    try {
+      msg = JSON.parse(body)
+    } catch {
+      send({ id: null, error: { code: -32700, message: "Parse error" } })
+      continue
+    }
+    if (msg && typeof msg === "object") handle(msg as Message)
   }
 })

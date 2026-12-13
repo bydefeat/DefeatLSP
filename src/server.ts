@@ -42,6 +42,7 @@ export const doc = (uri: string, text: string, languageId?: string): Doc => ({
 })
 
 const JS_ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", "0": "\0", "\n": "" }
+const JS_ESCAPE = /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|\r\n?|([\s\S]))/y
 
 export function regions(d: Doc): Region[] {
   const text = d.text
@@ -56,11 +57,15 @@ export function regions(d: Doc): Region[] {
     while (i < text.length && text[i] !== quote) {
       if ((quote === "`" && text.startsWith("${", i)) || (quote !== "`" && text[i] === "\n")) break
       if (text[i] === "\\") {
-        const next = text[i + 1] ?? ""
-        const cooked = JS_ESCAPES[next] ?? next
-        if (cooked) map.push(i)
+        JS_ESCAPE.lastIndex = i
+        const e = JS_ESCAPE.exec(text)
+        const hex = e?.[1] ?? e?.[2] ?? e?.[3]
+        const next = e?.[4] ?? ""
+        const point = hex ? Number.parseInt(hex, 16) : -1
+        const cooked = point > 0x10ffff ? "" : point >= 0 ? String.fromCodePoint(point) : (JS_ESCAPES[next] ?? next)
+        for (let k = 0; k < cooked.length; k++) map.push(i)
         source += cooked
-        i += 2
+        i = e ? JS_ESCAPE.lastIndex : i + 1
         continue
       }
       map.push(i)
@@ -89,8 +94,12 @@ export function positionAt(text: string, offset: number): Position {
 }
 
 export function offsetAt(text: string, pos: Position): number {
-  const start = lineStarts(text)[pos.line]
-  return start === undefined ? text.length : Math.min(start + pos.character, text.length)
+  const starts = lineStarts(text)
+  const start = starts[pos.line]
+  if (start === undefined) return text.length
+  const next = starts[pos.line + 1]
+  const end = next === undefined ? text.length : next - (text[next - 2] === "\r" ? 2 : 1)
+  return Math.min(start + pos.character, end)
 }
 
 const rangeOf = (d: Doc, r: Region, start: number, end: number): Range => ({
