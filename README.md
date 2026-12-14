@@ -10,7 +10,7 @@ bun run build
 ```
 
 - Server: `node dist/server.mjs` speaks LSP over stdio. Use it from any editor.
-- VSCode: `bun run --cwd vscode package` builds a `.vsix` (needs network for `vsce`), then use "Extensions: Install from VSIX". For development, open `vscode/` in VSCode and press F5.
+- VSCode: download the `.vsix` attached to a [GitHub release](https://github.com/bydefeat/DefeatLSP/releases), or build one with `bun run --cwd vscode package` (needs network for `vsce`), then use "Extensions: Install from VSIX". For development, open `vscode/` in VSCode and press F5.
 
 Setting `defeatscript.allowUnsafe` (passed as `initializationOptions.allowUnsafe`, updated by `workspace/didChangeConfiguration`) stops unsafe functions from being reported.
 

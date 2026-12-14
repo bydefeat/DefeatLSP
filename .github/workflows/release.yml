@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  vsix:
+    runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: DefeatLSP
+      - name: Checkout DefeatScript (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 DefeatScript
+          cd DefeatScript
+          git remote add origin https://github.com/bydefeat/DefeatScript
+          git fetch -q --depth=1 origin main
+          git checkout -q --detach FETCH_HEAD
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The tag is the extension's version
+        run: |
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          test "v$(node -p 'require("./vscode/package.json").version')" = "$GITHUB_REF_NAME"
+        working-directory: DefeatLSP
+      - run: bun install --frozen-lockfile && bun run build
+        working-directory: DefeatScript
+      - run: bun install --frozen-lockfile
+        working-directory: DefeatLSP
+      - run: bun run lint
+        working-directory: DefeatLSP
+      - run: bun run typecheck
+        working-directory: DefeatLSP
+      - run: bun test
+        working-directory: DefeatLSP
+      - run: bun run build
+        working-directory: DefeatLSP
+      - name: Package the VS Code extension
+        run: bunx @vscode/vsce package --no-dependencies -o "defeatscript-${GITHUB_REF_NAME#v}.vsix"
+        working-directory: DefeatLSP/vscode
+      - name: Attach it to the GitHub release
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file ../CHANGELOG.md
+          gh release upload "$GITHUB_REF_NAME" "defeatscript-${GITHUB_REF_NAME#v}.vsix" --repo "$GITHUB_REPOSITORY" --clobber
+        working-directory: DefeatLSP/vscode
+      - name: Publish to the VS Code Marketplace
+        if: env.VSCE_PAT != ''
+        run: bunx @vscode/vsce publish --no-dependencies --packagePath "defeatscript-${GITHUB_REF_NAME#v}.vsix" -p "$VSCE_PAT"
+        working-directory: DefeatLSP/vscode
+      - name: No VSCE_PAT secret
+        if: env.VSCE_PAT == ''
+        run: echo "::warning::VSCE_PAT is not set, so the extension was not published to the Marketplace. The .vsix is attached to the release."
