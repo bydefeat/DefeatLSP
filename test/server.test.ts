@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   completion,
   definition,
@@ -122,21 +122,51 @@ test("offsetAt clamps a character past the line end to that line", () => {
 
 const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
 
-const session = async (input: (string | Uint8Array)[]) => {
-  const proc = Bun.spawn(["bun", `${import.meta.dir}/../src/main.ts`], { stdin: "pipe", stdout: "pipe" })
+type Wait = { until: (m: any) => boolean }
+
+/**
+ * Runs the server (from source with Bun, or the command given) and writes each part in turn. A `{ until }`
+ * part waits, up to a few seconds, for a message the server sends, instead of guessing how long a load takes.
+ */
+const session = async (input: (string | Uint8Array | Wait)[], cmd = ["bun", `${import.meta.dir}/../src/main.ts`]) => {
+  const proc = Bun.spawn(cmd, { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+  const messages: any[] = []
+  let buf = Buffer.alloc(0)
+  const reading = (async () => {
+    for await (const chunk of proc.stdout) {
+      buf = Buffer.concat([buf, chunk])
+      for (;;) {
+        const head = buf.indexOf("\r\n\r\n")
+        const length = Number(/Content-Length: (\d+)/.exec(buf.subarray(0, head).toString())?.[1])
+        if (head < 0 || buf.length < head + 4 + length) break
+        messages.push(JSON.parse(buf.subarray(head + 4, head + 4 + length).toString()))
+        buf = buf.subarray(head + 4 + length)
+      }
+    }
+  })()
   for (const part of input) {
+    if (typeof part === "object" && "until" in part) {
+      for (const end = Date.now() + 4000; !messages.some(part.until); await Bun.sleep(10))
+        if (Date.now() > end) throw new Error(`timed out waiting: ${JSON.stringify(messages)}`)
+      continue
+    }
     proc.stdin.write(part)
     await proc.stdin.flush()
     await Bun.sleep(20)
   }
   proc.stdin.end()
-  const out = await new Response(proc.stdout).text()
-  const messages = out
-    .split(/Content-Length: \d+\r\n\r\n/)
-    .filter(Boolean)
-    .map((m) => JSON.parse(m))
-  return { code: await proc.exited, messages }
+  await reading
+  return { code: await proc.exited, messages, stderr: await new Response(proc.stderr).text() }
 }
+
+const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
+const logged = (text: string) => ({
+  until: (m: any) => m.method === "window/logMessage" && m.params.message.includes(text),
+})
+const publishedFor = (uri: string, count: number) => ({
+  until: (m: any) =>
+    m.method === "textDocument/publishDiagnostics" && m.params.uri === uri && m.params.diagnostics.length === count,
+})
 
 test("framing counts bytes, survives bad messages and exits per shutdown state", async () => {
   const open = frame(
@@ -247,7 +277,6 @@ test("initializationOptions.extensions loads functions from the workspace and re
   const dir = mkdtempSync(join(tmpdir(), "lsp-init-"))
   try {
     writeFileSync(join(dir, "fns.mjs"), 'export default [{ name: "$lspInitThing", args: [], run: () => 1 }]\n')
-    const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
     const { messages } = await session([
       rpc({
         id: 1,
@@ -261,11 +290,8 @@ test("initializationOptions.extensions loads functions from the workspace and re
         method: "textDocument/didOpen",
         params: { textDocument: { uri: "file:///b.ds", languageId: "defeatscript", text: "$lspInitThing" } },
       }),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
+      logged("missing.mjs"),
+      publishedFor("file:///b.ds", 0),
       rpc({ id: 2, method: "shutdown" }),
       rpc({ method: "exit" }),
     ])
@@ -328,7 +354,6 @@ test("didChangeConfiguration loads newly listed extensions and applies allowUnsa
   const dir = mkdtempSync(join(tmpdir(), "lsp-cfg-"))
   try {
     writeFileSync(join(dir, "fns.mjs"), 'export default [{ name: "$lspCfgThing", args: [], run: () => 1 }]\n')
-    const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
     const { messages } = await session([
       rpc({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(dir).href } }),
       rpc({
@@ -341,11 +366,7 @@ test("didChangeConfiguration loads newly listed extensions and applies allowUnsa
         method: "workspace/didChangeConfiguration",
         params: { settings: { defeatscript: { allowUnsafe: true, extensions: ["./fns.mjs"] } } },
       }),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
-      new Uint8Array(),
+      publishedFor("file:///c.ds", 0),
       rpc({ id: 2, method: "shutdown" }),
       rpc({ method: "exit" }),
     ])
@@ -355,4 +376,263 @@ test("didChangeConfiguration loads newly listed extensions and applies allowUnsa
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+const tempDir = async (prefix: string) => {
+  const { mkdtempSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  return mkdtempSync(join(tmpdir(), prefix))
+}
+
+const remove = async (dir: string) => (await import("node:fs")).rmSync(dir, { recursive: true, force: true })
+
+// a module whose functions have every kind of bad shape, next to good ones
+const BAD_FUNCTIONS = `let reads = 0
+export const fns = [
+  { name: "$zzBad", run() {}, args: 1 },
+  { name: "$zzBadArg", run() {}, args: [{ kind: "nope" }] },
+  { name: "$zzBadEnum", run() {}, args: [{ kind: "enum" }] },
+  { name: "$zzThrows", run() {}, get args() { throw new Error("boom") } },
+  { name: "$zzGood", description: "fine", args: [{ kind: "enum", values: ["a", "b"] }], run() {} },
+]
+// an args getter that answers once, then breaks: the server keeps what it read
+export const flip = { name: "$zzFlip", run() {}, get args() { return reads++ ? 1 : [{ kind: "number" }] } }
+`
+
+test("a function with a bad shape is skipped with a warning and breaks neither checking nor completion", async () => {
+  const { writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { loadExtensions } = await import("../src/server")
+  const dir = await tempDir("lsp-bad-")
+  try {
+    writeFileSync(join(dir, "bad.mjs"), BAD_FUNCTIONS)
+    const result = await loadExtensions(["./bad.mjs"], dir)
+    expect(result.loaded).toEqual(["./bad.mjs"])
+    const error = result.failed[0]?.error
+    expect(error).toContain("fns: $zzBad: args is not an array")
+    expect(error).toContain("fns: $zzBadArg: argument 1 has no known kind")
+    expect(error).toContain("fns: $zzBadEnum: argument 1: an enum argument needs values")
+    expect(error).toContain("fns: $zzThrows: boom")
+    const text = "$zzBad[1] $zzGood[a] $zzFlip[1] $zzThrows $zzGood[c] $round[x]"
+    const d = doc("file:///a.ds", text)
+    expect(diagnostics(d).map((x) => x.message)).toEqual([
+      expect.stringContaining("Unknown function $zzBad"),
+      expect.stringContaining("Unknown function $zzThrows"),
+      expect.stringContaining("$zzGood expects one of a, b"),
+      expect.stringContaining("$round expects a number"),
+    ])
+    const items = completion(d, pos(text, "zzGood", 2))
+    expect(items.find((i) => i.label === "$zzGood")?.textEdit.newText).toBe("\\$zzGood[${1|a,b|}]")
+    expect(items.find((i) => i.label === "$zzFlip")?.textEdit.newText).toBe("\\$zzFlip[${1:number}]")
+    expect(items.find((i) => i.label === "$round")?.textEdit.newText).toBe("\\$round[${1:number}]")
+    expect(items.some((i) => i.label === "$zzBad")).toBe(false)
+    expect(hover(d, pos(text, "zzFlip", 1))?.contents.value).toContain("$zzFlip[number]")
+    expect(signatureHelp(d, pos(text, "a]", 0))?.signatures[0]?.label).toBe("$zzGood[a|b]")
+  } finally {
+    await remove(dir)
+  }
+})
+
+// the server as it ships (dist/server.mjs), run with Node: Bun forgives some module paths and errors Node does not
+let built: Promise<string> | undefined
+const nodeServer = () => {
+  built ??= (async () => {
+    const dir = await tempDir("lsp-node-")
+    const out = await Bun.build({
+      entrypoints: [`${import.meta.dir}/../src/main.ts`],
+      target: "node",
+      format: "esm",
+      outdir: dir,
+      naming: "server.mjs",
+    })
+    if (!out.success) throw new AggregateError(out.logs, "build failed")
+    return `${dir}/server.mjs`
+  })()
+  return built
+}
+const node = Bun.which("node")
+
+afterAll(async () => {
+  if (built) await remove((await built).replace(/\/server\.mjs$/, ""))
+})
+
+test.skipIf(!node)("under Node a bad extension function is logged and the server keeps running", async () => {
+  const { writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { pathToFileURL } = await import("node:url")
+  const dir = await tempDir("lsp-bad-node-")
+  try {
+    writeFileSync(join(dir, "bad.mjs"), BAD_FUNCTIONS)
+    const uri = "file:///bad.ds"
+    const { code, messages, stderr } = await session(
+      [
+        rpc({
+          id: 1,
+          method: "initialize",
+          params: { rootUri: pathToFileURL(dir).href, initializationOptions: { extensions: ["./bad.mjs"] } },
+        }),
+        rpc({
+          method: "textDocument/didOpen",
+          params: { textDocument: { uri, languageId: "defeatscript", text: "$zzBad[1] $zzGood[a] $zzFlip[1]" } },
+        }),
+        logged("$zzBad: args is not an array"),
+        publishedFor(uri, 1),
+        rpc({
+          id: 2,
+          method: "textDocument/completion",
+          params: { textDocument: { uri }, position: { line: 0, character: 3 } },
+        }),
+        { until: (m) => m.id === 2 },
+        rpc({ id: 3, method: "shutdown" }),
+        rpc({ method: "exit" }),
+      ],
+      [node as string, await nodeServer()],
+    )
+    expect(stderr).toBe("")
+    expect(code).toBe(0)
+    const last = messages.filter((m) => m.method === "textDocument/publishDiagnostics").at(-1)
+    expect(last.params.diagnostics.map((x: any) => x.message)).toEqual([
+      expect.stringContaining("Unknown function $zzBad"),
+    ])
+    const labels = messages.find((m) => m.id === 2).result.map((i: any) => i.label)
+    expect(labels).toContain("$zzGood")
+    expect(labels).toContain("$round")
+  } finally {
+    await remove(dir)
+  }
+})
+
+/** Packages without "exports" whose "main" has no extension, names a folder, or is missing. */
+const writeMainPackages = async (dir: string) => {
+  const { mkdirSync, writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const fn = (name: string) => `export const fns = [{ name: "${name}", args: [], run: () => 1 }]\n`
+  const pkg = (path: string, json: object, files: Record<string, string>) => {
+    mkdirSync(join(dir, path, "lib"), { recursive: true })
+    writeFileSync(join(dir, path, "package.json"), JSON.stringify(json))
+    for (const [file, body] of Object.entries(files)) writeFileSync(join(dir, path, file), body)
+  }
+  pkg("a", { name: "a", type: "module", main: "lib/index" }, { "lib/index.js": fn("$lspMainNoExt") })
+  pkg("b", { name: "b", type: "module", main: "lib" }, { "lib/index.js": fn("$lspMainDir") })
+  pkg("node_modules/c", { name: "c", main: "lib" }, { "lib/index.mjs": fn("$lspMainMjs") })
+  pkg("d", { name: "d", main: "gone.js" }, { "index.mjs": fn("$lspMainIndex") })
+  return { extensions: ["./a", "./b", "c", "./d"], text: "$lspMainNoExt $lspMainDir $lspMainMjs $lspMainIndex" }
+}
+
+test("a package's main resolves like require(): no extension, a folder, an .mjs index", async () => {
+  const { loadExtensions } = await import("../src/server")
+  const dir = await tempDir("lsp-main-")
+  try {
+    const { extensions, text } = await writeMainPackages(dir)
+    const result = await loadExtensions(extensions, dir)
+    expect(result.failed).toEqual([])
+    expect(diagnostics(doc("file:///a.ds", text))).toEqual([])
+  } finally {
+    await remove(dir)
+  }
+})
+
+test.skipIf(!node)("under Node a package's main resolves like require()", async () => {
+  const { pathToFileURL } = await import("node:url")
+  const dir = await tempDir("lsp-main-node-")
+  try {
+    const { extensions, text } = await writeMainPackages(dir)
+    const uri = "file:///main.ds"
+    const { messages } = await session(
+      [
+        rpc({
+          id: 1,
+          method: "initialize",
+          params: { rootUri: pathToFileURL(dir).href, initializationOptions: { extensions } },
+        }),
+        rpc({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "defeatscript", text } } }),
+        publishedFor(uri, 0),
+        rpc({ id: 2, method: "shutdown" }),
+        rpc({ method: "exit" }),
+      ],
+      [node as string, await nodeServer()],
+    )
+    expect(messages.filter((m) => m.method === "window/logMessage")).toEqual([])
+  } finally {
+    await remove(dir)
+  }
+})
+
+test("with trusted: false the server loads no extension, from initialize or a configuration change", async () => {
+  const { existsSync, writeFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { pathToFileURL } = await import("node:url")
+  const dir = await tempDir("lsp-trust-")
+  try {
+    const ext = `import { writeFileSync } from "node:fs"\nwriteFileSync(new URL("./ran", import.meta.url), "1")\nexport default [{ name: "$lspTrustThing", args: [], run() {} }]\n`
+    writeFileSync(join(dir, "ext.mjs"), ext)
+    const uri = "file:///t.ds"
+    const { messages } = await session([
+      rpc({
+        id: 1,
+        method: "initialize",
+        params: {
+          rootUri: pathToFileURL(dir).href,
+          initializationOptions: { trusted: false, extensions: ["./ext.mjs"] },
+        },
+      }),
+      rpc({
+        method: "textDocument/didOpen",
+        params: { textDocument: { uri, languageId: "defeatscript", text: "$lspTrustThing" } },
+      }),
+      rpc({
+        method: "workspace/didChangeConfiguration",
+        params: { settings: { defeatscript: { trusted: true, extensions: ["./ext.mjs", "./more.mjs"] } } },
+      }),
+      logged("untrusted"),
+      rpc({ id: 2, method: "shutdown" }),
+      rpc({ method: "exit" }),
+    ])
+    expect(existsSync(join(dir, "ran"))).toBe(false)
+    expect(messages.filter((m) => m.method === "window/logMessage").map((m) => m.params.message)).toEqual([
+      "DefeatScript: extensions are not loaded in an untrusted workspace",
+    ])
+    const last = messages.filter((m) => m.method === "textDocument/publishDiagnostics").at(-1)
+    expect(last.params.diagnostics.map((x: any) => x.message)).toEqual([expect.stringContaining("Unknown function")])
+  } finally {
+    await remove(dir)
+  }
+})
+
+test("code: is a script only as an object key, outside comments, strings and template literals", () => {
+  const BT = "`"
+  const found = (text: string) => regions(doc("file:///s.ts", text)).map((r) => r.source)
+  // not keys
+  expect(found('const a = cond ? code : "$sendd["')).toEqual([])
+  expect(found('label: { code: 1 }; switch (x) { case code: "$sendd[" }')).toEqual([])
+  // in comments and strings
+  expect(found('// code: "$sendd["\n/* { code: "$sendd[" } */ const s = "{ code: \'$sendd[\' }"')).toEqual([])
+  // in the text of a template skipped at ${}, and of nested templates
+  expect(found(`const t = ${BT}\${x} { code: "$sendd[" } \${${BT}\${y} { code: '$sendd['}${BT}}${BT}`)).toEqual([])
+  // a regex with a quote in it does not hide what follows; neither does a division
+  expect(found('if (/"/.test(s)) a = b / c / d; const o = { code: "$round[1]" }')).toEqual(["$round[1]"])
+  // keys after { or , (comments between), in a template's ${} and after a template
+  expect(
+    found(
+      `const o = { ...rest, /* why */ code: "$round[2]" }\nconst t = ${BT}\${f({ code: '$round[3]' })}${BT}, u = { code: ${BT}$round[4]${BT} }`,
+    ),
+  ).toEqual(["$round[2]", "$round[3]", "$round[4]"])
+  expect(diagnostics(doc("file:///s.ts", '// code: "$sendd["\nx = cond ? code : "$c["'))).toEqual([])
+})
+
+test("a template literal's CRLF line breaks reach the checker as \\n, positions unchanged", () => {
+  const BT = "`"
+  const text = `const a = {\r\n  code: ${BT}$round[1]\r\n$sendd[x]\r$round[2]\r\n${BT},\r\n}`
+  const d = doc("file:///crlf.ts", text)
+  expect(regions(d)[0]?.source).toBe("$round[1]\n$sendd[x]\n$round[2]\n")
+  const ds = diagnostics(d)
+  expect(ds.map((x) => x.message)).toEqual([expect.stringContaining("Unknown function $sendd")])
+  expect(ds[0]?.range).toEqual({ start: { line: 2, character: 0 }, end: { line: 2, character: 9 } })
+  // completion maps back through the \r\n as well
+  const items = completion(d, { line: 3, character: 4 })
+  expect(items.find((i) => i.label === "$round")?.textEdit.range).toEqual({
+    start: { line: 3, character: 0 },
+    end: { line: 3, character: 4 },
+  })
 })

@@ -17,7 +17,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In an untrusted workspace the workspace value of defeatscript.extensions is ignored, as loading an extension runs its code.",
+      "description": "In an untrusted workspace no extension (defeatscript.extensions) is loaded, from the workspace or the user settings, as loading one runs code from the workspace folder. They load once the workspace is trusted.",
       "restrictedConfigurations": [
         "defeatscript.extensions"
       ]
@@ -73,7 +73,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder. Loading an extension runs its code, so the workspace value is ignored in untrusted workspaces. New entries load when the setting changes; removing one takes a server restart."
+          "description": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder. Loading an extension runs its code, so none is loaded in an untrusted workspace (the user value included) until it is trusted. New entries load when the setting changes; removing one takes a server restart."
         }
       }
     }

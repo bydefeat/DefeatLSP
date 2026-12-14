@@ -9,6 +9,9 @@ interface Message {
 
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
+// false (the VSCode extension's value in an untrusted workspace): no extension is ever loaded, as loading
+// one runs its code. Only initialize sets it; a configuration change cannot turn it back on
+let trusted = true
 let shutdown = false
 let root = process.cwd()
 const requested = new Set<string>()
@@ -18,13 +21,21 @@ const send = (msg: object) => {
   process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
 }
 
+/** Writes to the client's output panel: 1 error, 2 warning, 3 info. */
+const log = (type: 1 | 2 | 3, message: string) => send({ method: "window/logMessage", params: { type, message } })
+
 const publish = (uri: string) => {
   const d = docs.get(uri)
-  send({
-    method: "textDocument/publishDiagnostics",
-    params: { uri, diagnostics: d ? diagnostics(d, allowUnsafe) : [] },
-  })
+  let list: unknown[] = []
+  try {
+    list = d ? diagnostics(d, allowUnsafe) : []
+  } catch (e) {
+    log(1, `DefeatScript: could not check ${uri}: ${e}`)
+  }
+  send({ method: "textDocument/publishDiagnostics", params: { uri, diagnostics: list } })
 }
+
+let refused = false
 
 /**
  * Loads the extensions not loaded yet and republishes. A module stays loaded once imported: removing an
@@ -32,20 +43,31 @@ const publish = (uri: string) => {
  */
 const useExtensions = (extensions: unknown) => {
   if (!Array.isArray(extensions)) return
+  if (!trusted) {
+    if (extensions.length && !refused) {
+      refused = true
+      log(2, "DefeatScript: extensions are not loaded in an untrusted workspace")
+    }
+    return
+  }
   const fresh = extensions.filter((x: unknown): x is string => typeof x === "string" && !requested.has(x))
   if (!fresh.length) return
   for (const x of fresh) requested.add(x)
-  void loadExtensions(fresh, root).then(({ loaded, failed }) => {
-    for (const f of failed) {
-      // a module that could not be loaded is tried again when the setting changes (after a fix or an install)
-      if (!loaded.includes(f.specifier)) requested.delete(f.specifier)
-      send({
-        method: "window/logMessage",
-        params: { type: 2, message: `DefeatScript: could not load extension ${f.specifier}: ${f.error}` },
-      })
-    }
-    if (loaded.length) for (const uri of docs.keys()) publish(uri)
-  })
+  loadExtensions(fresh, root)
+    .then(({ loaded, failed }) => {
+      for (const f of failed) {
+        // a module that could not be loaded is tried again when the setting changes (after a fix or an install)
+        if (!loaded.includes(f.specifier)) requested.delete(f.specifier)
+        log(2, `DefeatScript: could not load extension ${f.specifier}: ${f.error}`)
+      }
+      // publish does not throw: one document that cannot be checked does not stop the others
+      if (loaded.length) for (const uri of docs.keys()) publish(uri)
+    })
+    // nothing above should throw; if it does, it is logged rather than an unhandled rejection ending the process
+    .catch((e: unknown) => {
+      for (const x of fresh) requested.delete(x)
+      log(1, `DefeatScript: loading extensions failed: ${e}`)
+    })
 }
 
 const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
@@ -56,6 +78,7 @@ const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
 const requests: Record<string, (p: any) => unknown> = {
   initialize: (p) => {
     allowUnsafe = p?.initializationOptions?.allowUnsafe === true
+    trusted = p?.initializationOptions?.trusted !== false
     const uri: string | undefined = p?.workspaceFolders?.[0]?.uri ?? p?.rootUri ?? undefined
     root = uri?.startsWith("file:") ? fileURLToPath(uri) : (p?.rootPath ?? process.cwd())
     useExtensions(p?.initializationOptions?.extensions)

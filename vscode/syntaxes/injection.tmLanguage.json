@@ -41,7 +41,16 @@
       "contentName": "meta.embedded.defeatscript",
       "patterns": [
         {
-          "include": "source.defeatscript"
+          "include": "#template-comment"
+        },
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "source.defeatscript#call"
+        },
+        {
+          "include": "source.defeatscript#punctuation"
         }
       ]
     },
@@ -73,7 +82,16 @@
       "contentName": "meta.embedded.defeatscript",
       "patterns": [
         {
-          "include": "source.defeatscript"
+          "include": "#double-comment"
+        },
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "source.defeatscript#call"
+        },
+        {
+          "include": "source.defeatscript#punctuation"
         }
       ]
     },
@@ -105,7 +123,94 @@
       "contentName": "meta.embedded.defeatscript",
       "patterns": [
         {
-          "include": "source.defeatscript"
+          "include": "#single-comment"
+        },
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "source.defeatscript#call"
+        },
+        {
+          "include": "source.defeatscript#punctuation"
+        }
+      ]
+    },
+    "template-comment": {
+      "comment": "source.defeatscript#code with its comment rule ending also at the end of the template string: an unclosed $c[ or [ must not swallow the closing quote",
+      "begin": "\\$c\\[",
+      "end": "\\]|(?=`)",
+      "name": "comment.block.defeatscript",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#template-nested"
+        }
+      ]
+    },
+    "template-nested": {
+      "begin": "\\[",
+      "end": "\\]|(?=`)",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#template-nested"
+        }
+      ]
+    },
+    "double-comment": {
+      "comment": "source.defeatscript#code with its comment rule ending also at the end of the double string: an unclosed $c[ or [ must not swallow the closing quote",
+      "begin": "\\$c\\[",
+      "end": "\\]|(?=\")|$",
+      "name": "comment.block.defeatscript",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#double-nested"
+        }
+      ]
+    },
+    "double-nested": {
+      "begin": "\\[",
+      "end": "\\]|(?=\")|$",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#double-nested"
+        }
+      ]
+    },
+    "single-comment": {
+      "comment": "source.defeatscript#code with its comment rule ending also at the end of the single string: an unclosed $c[ or [ must not swallow the closing quote",
+      "begin": "\\$c\\[",
+      "end": "\\]|(?=')|$",
+      "name": "comment.block.defeatscript",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#single-nested"
+        }
+      ]
+    },
+    "single-nested": {
+      "begin": "\\[",
+      "end": "\\]|(?=')|$",
+      "patterns": [
+        {
+          "include": "source.defeatscript#escape"
+        },
+        {
+          "include": "#single-nested"
         }
       ]
     }
