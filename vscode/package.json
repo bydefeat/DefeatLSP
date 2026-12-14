@@ -57,6 +57,14 @@
           "type": "boolean",
           "default": false,
           "description": "Do not report unsafe functions as errors (match DefeatClient's allowUnsafe)."
+        },
+        "defeatscript.extensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder; restart the server after changing it."
         }
       }
     }

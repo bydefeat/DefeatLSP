@@ -14,7 +14,10 @@ export function activate(context: ExtensionContext) {
       documentSelector: ["defeatscript", "typescript", "javascript", "typescriptreact", "javascriptreact"].map(
         (language) => ({ language }),
       ),
-      initializationOptions: { allowUnsafe: workspace.getConfiguration("defeatscript").get("allowUnsafe") },
+      initializationOptions: {
+        allowUnsafe: workspace.getConfiguration("defeatscript").get("allowUnsafe"),
+        extensions: workspace.getConfiguration("defeatscript").get("extensions"),
+      },
     },
   )
   return client.start()

@@ -182,3 +182,70 @@ test("unknown functions are warnings and deep nesting still ends in a diagnostic
   expect(deep).toHaveLength(1)
   expect(deep[0]?.severity).toBe(1)
 })
+
+test("extension functions load from a module and stop being unknown", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { loadExtensions } = await import("../src/server")
+  const dir = mkdtempSync(join(tmpdir(), "lsp-ext-"))
+  try {
+    const fn = (name: string) => `{ name: "${name}", description: "from a test", args: [], run: () => 1 }`
+    writeFileSync(join(dir, "ext.mjs"), `export const ext = { name: "test-ext", functions: [${fn("$lspExtThing")}] }\n`)
+    writeFileSync(
+      join(dir, "factory.mjs"),
+      `export let made = 0\nexport const definitions = () => { made++; return [${fn("$lspFactoryThing")}] }\n`,
+    )
+    writeFileSync(join(dir, "empty.mjs"), "export const x = 1\n")
+    const d = doc("file:///a.ds", "$lspExtThing $lspFactoryThing")
+    expect(diagnostics(d).map((x) => x.message)).toHaveLength(2)
+    const result = await loadExtensions(["./ext.mjs", "./factory.mjs", "./empty.mjs", "no-such-package"], dir)
+    expect(result.loaded).toEqual(["./ext.mjs", "./factory.mjs"])
+    expect(result.failed.map((f) => f.specifier)).toEqual(["./empty.mjs", "no-such-package"])
+    expect(diagnostics(d)).toEqual([])
+    expect(hover(d, { line: 0, character: 3 })?.contents.value).toContain("test-ext")
+    expect(completion(d, { line: 0, character: 2 })?.some((c) => c.label === "$lspFactoryThing")).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("initializationOptions.extensions loads functions from the workspace and republishes", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { pathToFileURL } = await import("node:url")
+  const dir = mkdtempSync(join(tmpdir(), "lsp-init-"))
+  try {
+    writeFileSync(join(dir, "fns.mjs"), 'export default [{ name: "$lspInitThing", args: [], run: () => 1 }]\n')
+    const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
+    const { messages } = await session([
+      rpc({
+        id: 1,
+        method: "initialize",
+        params: {
+          rootUri: pathToFileURL(dir).href,
+          initializationOptions: { extensions: ["./fns.mjs", "./missing.mjs"] },
+        },
+      }),
+      rpc({
+        method: "textDocument/didOpen",
+        params: { textDocument: { uri: "file:///b.ds", languageId: "defeatscript", text: "$lspInitThing" } },
+      }),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      rpc({ id: 2, method: "shutdown" }),
+      rpc({ method: "exit" }),
+    ])
+    const published = messages.filter((m) => m.method === "textDocument/publishDiagnostics")
+    expect(published.at(-1)?.params.diagnostics).toEqual([])
+    expect(messages.some((m) => m.method === "window/logMessage" && m.params.message.includes("missing.mjs"))).toBe(
+      true,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -35,6 +35,81 @@ export const registry = new Registry(...modules)
 const meta = new Map<string, { fn: FunctionDef; module: string }>()
 for (const m of modules) for (const fn of m.functions) meta.set(fn.name, { fn, module: m.name })
 
+type Source = { name?: string; functions: FunctionDef[] }
+
+const isFunctionDef = (v: unknown): v is FunctionDef =>
+  typeof v === "object" &&
+  v !== null &&
+  typeof (v as FunctionDef).name === "string" &&
+  (v as FunctionDef).name.startsWith("$") &&
+  typeof (v as FunctionDef).run === "function"
+
+/** The function lists a module's export offers: an extension or module, an array of functions, or one function. */
+const sourcesOf = (name: string, value: unknown): Source[] => {
+  if (Array.isArray(value)) {
+    const fns = value.filter(isFunctionDef)
+    return fns.length ? [{ name, functions: fns }] : []
+  }
+  if (isFunctionDef(value)) return [{ name, functions: [value] }]
+  const list = (value as { functions?: unknown } | null)?.functions
+  if (typeof value === "object" && value !== null && Array.isArray(list)) {
+    const fns = list.filter(isFunctionDef)
+    return fns.length ? [{ name: (value as { name?: string }).name ?? name, functions: fns }] : []
+  }
+  return []
+}
+
+/** Adds functions to the registry the checker, completion and hover use; later ones replace earlier ones. */
+export function useFunctions(...sources: Source[]): number {
+  let n = 0
+  for (const src of sources) {
+    registry.replace(...src.functions)
+    for (const fn of src.functions) {
+      meta.set(fn.name, { fn, module: src.name ?? "extension" })
+      n++
+    }
+  }
+  return n
+}
+
+/**
+ * Loads the functions of extensions (DefeatDB, DefeatCanvas, a bot's own module) so they are checked,
+ * completed and documented like built-ins. Each entry is a package name or a path, resolved from root.
+ *
+ * From each module it takes every export that is an extension, a module or an array of functions. An
+ * export named `definitions` that is a function is called to get one: packages whose extension is made by
+ * a factory with side effects (opening a database) export it so tools get the functions without them.
+ */
+export async function loadExtensions(
+  specifiers: string[],
+  root: string,
+): Promise<{ loaded: string[]; failed: { specifier: string; error: string }[] }> {
+  const { createRequire } = await import("node:module")
+  const { isAbsolute, resolve } = await import("node:path")
+  const { pathToFileURL } = await import("node:url")
+  const require = createRequire(resolve(root, "package.json"))
+  const loaded: string[] = []
+  const failed: { specifier: string; error: string }[] = []
+  for (const specifier of specifiers) {
+    try {
+      const path =
+        specifier.startsWith(".") || isAbsolute(specifier) ? resolve(root, specifier) : require.resolve(specifier)
+      const mod = (await import(pathToFileURL(path).href)) as Record<string, unknown>
+      const sources: Source[] = []
+      for (const [key, value] of Object.entries(mod)) {
+        if (key === "definitions" && typeof value === "function") sources.push(...sourcesOf(specifier, await value()))
+        else sources.push(...sourcesOf(specifier, value))
+      }
+      if (!sources.length) throw new Error("exports no DefeatScript functions")
+      useFunctions(...sources)
+      loaded.push(specifier)
+    } catch (e) {
+      failed.push({ specifier, error: e instanceof Error ? e.message : String(e) })
+    }
+  }
+  return { loaded, failed }
+}
+
 export const doc = (uri: string, text: string, languageId?: string): Doc => ({
   uri,
   text,

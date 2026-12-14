@@ -1,4 +1,5 @@
-import { completion, type Doc, definition, diagnostics, doc, hover, signatureHelp } from "./server"
+import { fileURLToPath } from "node:url"
+import { completion, type Doc, definition, diagnostics, doc, hover, loadExtensions, signatureHelp } from "./server"
 
 interface Message {
   id?: number | string
@@ -31,6 +32,22 @@ const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
 const requests: Record<string, (p: any) => unknown> = {
   initialize: (p) => {
     allowUnsafe = p?.initializationOptions?.allowUnsafe === true
+    const extensions = p?.initializationOptions?.extensions
+    if (Array.isArray(extensions) && extensions.length) {
+      const uri: string | undefined = p?.workspaceFolders?.[0]?.uri ?? p?.rootUri ?? undefined
+      const root = uri?.startsWith("file:") ? fileURLToPath(uri) : (p?.rootPath ?? process.cwd())
+      void loadExtensions(
+        extensions.filter((x: unknown): x is string => typeof x === "string"),
+        root,
+      ).then(({ loaded, failed }) => {
+        for (const f of failed)
+          send({
+            method: "window/logMessage",
+            params: { type: 2, message: `DefeatScript: could not load extension ${f.specifier}: ${f.error}` },
+          })
+        if (loaded.length) for (const uri of docs.keys()) publish(uri)
+      })
+    }
     return {
       capabilities: {
         textDocumentSync: 1,
