@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@bydefeat/lsp",
+      "name": "@bydefeat/defeat.lsp",
       "dependencies": {
         "@bydefeat/defeatscript": "file:../DefeatScript",
       },

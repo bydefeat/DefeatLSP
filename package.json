@@ -1,5 +1,5 @@
 {
-  "name": "@bydefeat/lsp",
+  "name": "@bydefeat/defeat.lsp",
   "version": "0.0.0",
   "description": "Language server for DefeatScript",
   "type": "module",

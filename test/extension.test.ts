@@ -3,7 +3,10 @@ import { expect, mock, test } from "bun:test"
 // a stand-in for the parts of VSCode and vscode-languageclient the extension uses
 const state = {
   trusted: false,
-  config: { allowUnsafe: true, extensions: ["@bydefeat/canvas", "./src/functions.js"] } as Record<string, unknown>,
+  config: { allowUnsafe: true, extensions: ["@bydefeat/defeat.canvas", "./src/functions.js"] } as Record<
+    string,
+    unknown
+  >,
   onConfig: [] as ((e: { affectsConfiguration: (s: string) => boolean }) => void)[],
   onTrust: [] as (() => void)[],
   sent: [] as [string, any][],
@@ -66,7 +69,14 @@ test("an untrusted workspace sends no extensions, even user-level ones, until tr
   state.trusted = true
   for (const f of state.onTrust) f()
   expect(state.restarts).toBe(1)
-  expect(init()).toEqual({ allowUnsafe: true, extensions: ["@bydefeat/canvas", "./src/functions.js"], trusted: true })
+  expect(init()).toEqual({
+    allowUnsafe: true,
+    extensions: ["@bydefeat/defeat.canvas", "./src/functions.js"],
+    trusted: true,
+  })
   for (const f of state.onConfig) f({ affectsConfiguration: (s) => s === "defeatscript" })
-  expect(state.sent.at(-1)?.[1].settings.defeatscript.extensions).toEqual(["@bydefeat/canvas", "./src/functions.js"])
+  expect(state.sent.at(-1)?.[1].settings.defeatscript.extensions).toEqual([
+    "@bydefeat/defeat.canvas",
+    "./src/functions.js",
+  ])
 })

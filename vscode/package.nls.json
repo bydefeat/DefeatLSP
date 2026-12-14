@@ -17,7 +17,7 @@
   "viewsContainer.title": "DefeatScript",
   "view.functions": "Functions",
   "config.allowUnsafe": "Do not report unsafe functions as errors (match DefeatClient's allowUnsafe).",
-  "config.extensions": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder. Loading an extension runs its code, so none is loaded in an untrusted workspace (the user value included) until it is trusted. New entries load when the setting changes; removing one takes a server restart.",
+  "config.extensions": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeat.db\", \"@bydefeat/defeat.canvas\" or \"./src/functions.js\". Resolved from the workspace folder. Loading an extension runs its code, so none is loaded in an untrusted workspace (the user value included) until it is trusted. New entries load when the setting changes; removing one takes a server restart.",
   "config.features.diagnostics": "Report errors and warnings in DefeatScript code.",
   "config.features.completion": "Complete $functions and enum values.",
   "config.features.hover": "Show the documentation of a function on hover.",
