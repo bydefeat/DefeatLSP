@@ -14,6 +14,8 @@ export function activate(context: ExtensionContext) {
       documentSelector: ["defeatscript", "typescript", "javascript", "typescriptreact", "javascriptreact"].map(
         (language) => ({ language }),
       ),
+      // changes to the settings are sent to the server, which loads newly listed extensions
+      synchronize: { configurationSection: "defeatscript" },
       initializationOptions: {
         allowUnsafe: workspace.getConfiguration("defeatscript").get("allowUnsafe"),
         extensions: workspace.getConfiguration("defeatscript").get("extensions"),

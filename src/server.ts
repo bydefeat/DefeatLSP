@@ -73,6 +73,76 @@ export function useFunctions(...sources: Source[]): number {
   return latest.size
 }
 
+const CONDITIONS = ["import", "node", "module", "default"]
+
+/** The target of a package.json "exports" entry under the conditions import() uses. */
+const pick = (v: unknown): string | undefined => {
+  if (typeof v === "string") return v
+  if (Array.isArray(v)) {
+    for (const x of v) {
+      const t = pick(x)
+      if (t !== undefined) return t
+    }
+    return undefined
+  }
+  if (typeof v === "object" && v !== null)
+    for (const [k, x] of Object.entries(v)) {
+      if (!CONDITIONS.includes(k)) continue
+      const t = pick(x)
+      if (t !== undefined) return t
+    }
+  return undefined
+}
+
+/** The file a package directory exports at `sub` ("." or "./x"), read from its package.json. */
+async function entryOf(dir: string, sub: string): Promise<string> {
+  const { existsSync, readFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const file = join(dir, "package.json")
+  if (!existsSync(file)) return join(dir, sub === "." ? "index.js" : sub)
+  const pkg = JSON.parse(readFileSync(file, "utf8")) as {
+    name?: string
+    exports?: unknown
+    module?: string
+    main?: string
+  }
+  const exp = pkg.exports
+  if (exp === undefined) return join(dir, sub === "." ? (pkg.module ?? pkg.main ?? "index.js") : sub)
+  const map = (
+    typeof exp === "object" && exp !== null && !Array.isArray(exp) && Object.keys(exp).some((k) => k.startsWith("."))
+      ? exp
+      : { ".": exp }
+  ) as Record<string, unknown>
+  let target = pick(map[sub])
+  if (target === undefined)
+    for (const [key, value] of Object.entries(map)) {
+      const star = key.indexOf("*")
+      const [before, after] = [key.slice(0, star), key.slice(star + 1)]
+      if (star < 0 || !sub.startsWith(before) || !sub.endsWith(after) || sub.length < key.length - 1) continue
+      target = pick(value)?.replaceAll("*", sub.slice(before.length, sub.length - after.length))
+      if (target !== undefined) break
+    }
+  if (target === undefined) throw new Error(`"${sub}" is not exported by ${pkg.name ?? dir}`)
+  return join(dir, target)
+}
+
+/**
+ * Resolves a package from root as import() would, with the "import" condition: require.resolve only knows
+ * "require" and "default", so it cannot find ESM-only packages.
+ */
+async function resolveImport(specifier: string, root: string): Promise<string> {
+  const { existsSync } = await import("node:fs")
+  const { dirname, join } = await import("node:path")
+  const parts = specifier.split("/")
+  const name = specifier.startsWith("@") ? parts.slice(0, 2).join("/") : (parts[0] as string)
+  const sub = `.${specifier.slice(name.length)}`
+  for (let dir = root; ; dir = dirname(dir)) {
+    const pkg = join(dir, "node_modules", name)
+    if (existsSync(join(pkg, "package.json"))) return entryOf(pkg, sub)
+    if (dirname(dir) === dir) throw new Error(`Cannot find package "${name}" from ${root}`)
+  }
+}
+
 /**
  * Loads the functions of extensions (DefeatDB, DefeatCanvas, a bot's own module) so they are checked,
  * completed and documented like built-ins. Each entry is a package name or a path, resolved from root.
@@ -88,13 +158,23 @@ export async function loadExtensions(
   const { createRequire } = await import("node:module")
   const { isAbsolute, resolve } = await import("node:path")
   const { pathToFileURL } = await import("node:url")
+  const { stat } = await import("node:fs/promises")
   const require = createRequire(resolve(root, "package.json"))
   const loaded: string[] = []
   const failed: { specifier: string; error: string }[] = []
   for (const specifier of specifiers) {
     try {
-      const path =
-        specifier.startsWith(".") || isAbsolute(specifier) ? resolve(root, specifier) : require.resolve(specifier)
+      let path: string
+      if (specifier.startsWith(".") || isAbsolute(specifier)) {
+        path = resolve(root, specifier)
+        // a folder is a package: its package.json says which file to load
+        if ((await stat(path).catch(() => undefined))?.isDirectory()) path = await entryOf(path, ".")
+      } else
+        try {
+          path = require.resolve(specifier)
+        } catch {
+          path = await resolveImport(specifier, root)
+        }
       const mod = (await import(pathToFileURL(path).href)) as Record<string, unknown>
       const sources: Source[] = []
       const broken: string[] = []
@@ -134,7 +214,7 @@ export function regions(d: Doc): Region[] {
   const text = d.text
   if (!d.script) return [{ source: text, map: Array.from({ length: text.length + 1 }, (_, i) => i) }]
   const out: Region[] = []
-  const re = /\bcode\s*:\s*(["'`])/g
+  const re = /(?:\bcode|"code"|'code')\s*:\s*(["'`])/g
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const quote = m[1]
     let i = re.lastIndex

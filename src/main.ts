@@ -10,6 +10,8 @@ interface Message {
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
 let shutdown = false
+let root = process.cwd()
+const requested = new Set<string>()
 
 const send = (msg: object) => {
   const body = JSON.stringify({ jsonrpc: "2.0", ...msg })
@@ -24,6 +26,28 @@ const publish = (uri: string) => {
   })
 }
 
+/**
+ * Loads the extensions not loaded yet and republishes. A module stays loaded once imported: removing an
+ * entry from the list takes a server restart.
+ */
+const useExtensions = (extensions: unknown) => {
+  if (!Array.isArray(extensions)) return
+  const fresh = extensions.filter((x: unknown): x is string => typeof x === "string" && !requested.has(x))
+  if (!fresh.length) return
+  for (const x of fresh) requested.add(x)
+  void loadExtensions(fresh, root).then(({ loaded, failed }) => {
+    for (const f of failed) {
+      // a module that could not be loaded is tried again when the setting changes (after a fix or an install)
+      if (!loaded.includes(f.specifier)) requested.delete(f.specifier)
+      send({
+        method: "window/logMessage",
+        params: { type: 2, message: `DefeatScript: could not load extension ${f.specifier}: ${f.error}` },
+      })
+    }
+    if (loaded.length) for (const uri of docs.keys()) publish(uri)
+  })
+}
+
 const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
   const d = docs.get(p.textDocument.uri)
   return d ? fn(d, p.position) : null
@@ -32,22 +56,9 @@ const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
 const requests: Record<string, (p: any) => unknown> = {
   initialize: (p) => {
     allowUnsafe = p?.initializationOptions?.allowUnsafe === true
-    const extensions = p?.initializationOptions?.extensions
-    if (Array.isArray(extensions) && extensions.length) {
-      const uri: string | undefined = p?.workspaceFolders?.[0]?.uri ?? p?.rootUri ?? undefined
-      const root = uri?.startsWith("file:") ? fileURLToPath(uri) : (p?.rootPath ?? process.cwd())
-      void loadExtensions(
-        extensions.filter((x: unknown): x is string => typeof x === "string"),
-        root,
-      ).then(({ loaded, failed }) => {
-        for (const f of failed)
-          send({
-            method: "window/logMessage",
-            params: { type: 2, message: `DefeatScript: could not load extension ${f.specifier}: ${f.error}` },
-          })
-        if (loaded.length) for (const uri of docs.keys()) publish(uri)
-      })
-    }
+    const uri: string | undefined = p?.workspaceFolders?.[0]?.uri ?? p?.rootUri ?? undefined
+    root = uri?.startsWith("file:") ? fileURLToPath(uri) : (p?.rootPath ?? process.cwd())
+    useExtensions(p?.initializationOptions?.extensions)
     return {
       capabilities: {
         textDocumentSync: 1,
@@ -71,6 +82,16 @@ const requests: Record<string, (p: any) => unknown> = {
 
 const notifications: Record<string, (p: any) => void> = {
   exit: () => process.exit(shutdown ? 0 : 1),
+  // VSCode sends the "defeatscript" section when it changes (synchronize.configurationSection)
+  "workspace/didChangeConfiguration": (p) => {
+    const settings = p?.settings?.defeatscript
+    if (!settings || typeof settings !== "object") return
+    if (typeof settings.allowUnsafe === "boolean" && settings.allowUnsafe !== allowUnsafe) {
+      allowUnsafe = settings.allowUnsafe
+      for (const uri of docs.keys()) publish(uri)
+    }
+    useExtensions(settings.extensions)
+  },
   "textDocument/didOpen": ({ textDocument: t }) => {
     docs.set(t.uri, doc(t.uri, t.text, t.languageId))
     publish(t.uri)

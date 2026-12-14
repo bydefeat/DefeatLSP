@@ -14,6 +14,15 @@
     "Programming Languages"
   ],
   "main": "dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace the workspace value of defeatscript.extensions is ignored, as loading an extension runs its code.",
+      "restrictedConfigurations": [
+        "defeatscript.extensions"
+      ]
+    }
+  },
   "activationEvents": [
     "onLanguage:typescript",
     "onLanguage:javascript",
@@ -64,7 +73,7 @@
             "type": "string"
           },
           "default": [],
-          "description": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder; restart the server after changing it."
+          "description": "Packages or files whose DefeatScript functions are checked and completed like built-ins, e.g. \"@bydefeat/defeatdb\", \"@bydefeat/canvas\" or \"./src/functions.js\". Resolved from the workspace folder. Loading an extension runs its code, so the workspace value is ignored in untrusted workspaces. New entries load when the setting changes; removing one takes a server restart."
         }
       }
     }

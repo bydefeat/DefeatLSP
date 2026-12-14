@@ -278,3 +278,81 @@ test("initializationOptions.extensions loads functions from the workspace and re
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("ESM-only packages, subpath patterns and package folders load as extensions", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { loadExtensions } = await import("../src/server")
+  const dir = mkdtempSync(join(tmpdir(), "lsp-esm-"))
+  try {
+    const fn = (name: string) => `export const fns = [{ name: "${name}", args: [], run: () => 1 }]\n`
+    const pkg = join(dir, "node_modules", "@scope", "esm-only")
+    mkdirSync(join(pkg, "lib"), { recursive: true })
+    writeFileSync(
+      join(pkg, "package.json"),
+      JSON.stringify({
+        name: "@scope/esm-only",
+        type: "module",
+        exports: { ".": { types: "./x.d.ts", import: "./index.js" }, "./extra/*": { import: "./lib/*.js" } },
+      }),
+    )
+    writeFileSync(join(pkg, "index.js"), fn("$lspEsmThing"))
+    writeFileSync(join(pkg, "lib", "more.js"), fn("$lspEsmSubThing"))
+    mkdirSync(join(dir, "local"))
+    writeFileSync(join(dir, "local", "package.json"), JSON.stringify({ name: "local", main: "main.mjs" }))
+    writeFileSync(join(dir, "local", "main.mjs"), fn("$lspFolderThing"))
+    mkdirSync(join(dir, "src"))
+    const result = await loadExtensions(
+      ["@scope/esm-only", "@scope/esm-only/extra/more", "../local", "@scope/esm-only/hidden"],
+      join(dir, "src"),
+    )
+    expect(result.loaded).toEqual(["@scope/esm-only", "@scope/esm-only/extra/more", "../local"])
+    expect(result.failed.map((f) => f.error)).toEqual([expect.stringContaining('"./hidden" is not exported')])
+    expect(diagnostics(doc("file:///a.ds", "$lspEsmThing $lspEsmSubThing $lspFolderThing"))).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("code regions are found under quoted keys", () => {
+  const text = `const a = { "code": "$round[1]" }\nconst b = { 'code' : '$round[2]' }\nconst c = { "mycode": "$round[3]" }`
+  expect(regions(doc("file:///q.ts", text)).map((r) => r.source)).toEqual(["$round[1]", "$round[2]"])
+})
+
+test("didChangeConfiguration loads newly listed extensions and applies allowUnsafe", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { pathToFileURL } = await import("node:url")
+  const dir = mkdtempSync(join(tmpdir(), "lsp-cfg-"))
+  try {
+    writeFileSync(join(dir, "fns.mjs"), 'export default [{ name: "$lspCfgThing", args: [], run: () => 1 }]\n')
+    const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
+    const { messages } = await session([
+      rpc({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(dir).href } }),
+      rpc({
+        method: "textDocument/didOpen",
+        params: {
+          textDocument: { uri: "file:///c.ds", languageId: "defeatscript", text: "$lspCfgThing $function[x;y]" },
+        },
+      }),
+      rpc({
+        method: "workspace/didChangeConfiguration",
+        params: { settings: { defeatscript: { allowUnsafe: true, extensions: ["./fns.mjs"] } } },
+      }),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      new Uint8Array(),
+      rpc({ id: 2, method: "shutdown" }),
+      rpc({ method: "exit" }),
+    ])
+    const published = messages.filter((m) => m.method === "textDocument/publishDiagnostics")
+    expect(published[0]?.params.diagnostics).toHaveLength(2)
+    expect(published.at(-1)?.params.diagnostics).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
