@@ -23,7 +23,7 @@ Setting `defeatscript.extensions` (passed as `initializationOptions.extensions`)
 - Hover with signature, tier and module. Signature help with the active argument.
 - Go to definition for `$fn` / `$localFunction` names in the same document.
 - Works in `.ds` files and in `code: "..."`, `code: '...'` and ``code: `...` `` literals inside TS/JS files (also with a quoted key, `"code": "..."`). Template literals with `${}` are skipped.
-- Highlighting for `.ds` files and for `code:` strings in TS/JS (injection grammar).
+- Highlighting for `.ds` files and for `code:` strings in TS/JS, quoted keys (`"code":`, `'code':`) included (injection grammar).
 
 ## Tests
 

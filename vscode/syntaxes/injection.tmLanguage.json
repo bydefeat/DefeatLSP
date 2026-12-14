@@ -1,43 +1,113 @@
 {
   "scopeName": "defeatscript.injection",
   "injectionSelector": "L:source -comment -string -meta.embedded.defeatscript",
-  "patterns": [{ "include": "#template" }, { "include": "#double" }, { "include": "#single" }],
+  "patterns": [
+    {
+      "include": "#template"
+    },
+    {
+      "include": "#double"
+    },
+    {
+      "include": "#single"
+    }
+  ],
   "repository": {
     "template": {
-      "begin": "\\b(code)\\s*(:)\\s*(`)",
+      "begin": "(?:\\b(code)\\b|\"(code)\"|'(code)')\\s*(:)\\s*(`)",
       "end": "`",
       "beginCaptures": {
-        "1": { "name": "meta.object-literal.key" },
-        "2": { "name": "punctuation.separator.key-value" },
-        "3": { "name": "string.template punctuation.definition.string.template.begin" }
+        "1": {
+          "name": "meta.object-literal.key"
+        },
+        "2": {
+          "name": "meta.object-literal.key"
+        },
+        "3": {
+          "name": "meta.object-literal.key"
+        },
+        "4": {
+          "name": "punctuation.separator.key-value"
+        },
+        "5": {
+          "name": "string.template punctuation.definition.string.template.begin"
+        }
       },
-      "endCaptures": { "0": { "name": "string.template punctuation.definition.string.template.end" } },
+      "endCaptures": {
+        "0": {
+          "name": "string.template punctuation.definition.string.template.end"
+        }
+      },
       "contentName": "meta.embedded.defeatscript",
-      "patterns": [{ "include": "source.defeatscript" }]
+      "patterns": [
+        {
+          "include": "source.defeatscript"
+        }
+      ]
     },
     "double": {
-      "begin": "\\b(code)\\s*(:)\\s*(\")",
+      "begin": "(?:\\b(code)\\b|\"(code)\"|'(code)')\\s*(:)\\s*(\\\")",
       "end": "\"|$",
       "beginCaptures": {
-        "1": { "name": "meta.object-literal.key" },
-        "2": { "name": "punctuation.separator.key-value" },
-        "3": { "name": "string.quoted.double punctuation.definition.string.begin" }
+        "1": {
+          "name": "meta.object-literal.key"
+        },
+        "2": {
+          "name": "meta.object-literal.key"
+        },
+        "3": {
+          "name": "meta.object-literal.key"
+        },
+        "4": {
+          "name": "punctuation.separator.key-value"
+        },
+        "5": {
+          "name": "string.quoted.double punctuation.definition.string.begin"
+        }
       },
-      "endCaptures": { "0": { "name": "string.quoted.double punctuation.definition.string.end" } },
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.double punctuation.definition.string.end"
+        }
+      },
       "contentName": "meta.embedded.defeatscript",
-      "patterns": [{ "include": "source.defeatscript" }]
+      "patterns": [
+        {
+          "include": "source.defeatscript"
+        }
+      ]
     },
     "single": {
-      "begin": "\\b(code)\\s*(:)\\s*(')",
+      "begin": "(?:\\b(code)\\b|\"(code)\"|'(code)')\\s*(:)\\s*(')",
       "end": "'|$",
       "beginCaptures": {
-        "1": { "name": "meta.object-literal.key" },
-        "2": { "name": "punctuation.separator.key-value" },
-        "3": { "name": "string.quoted.single punctuation.definition.string.begin" }
+        "1": {
+          "name": "meta.object-literal.key"
+        },
+        "2": {
+          "name": "meta.object-literal.key"
+        },
+        "3": {
+          "name": "meta.object-literal.key"
+        },
+        "4": {
+          "name": "punctuation.separator.key-value"
+        },
+        "5": {
+          "name": "string.quoted.single punctuation.definition.string.begin"
+        }
       },
-      "endCaptures": { "0": { "name": "string.quoted.single punctuation.definition.string.end" } },
+      "endCaptures": {
+        "0": {
+          "name": "string.quoted.single punctuation.definition.string.end"
+        }
+      },
       "contentName": "meta.embedded.defeatscript",
-      "patterns": [{ "include": "source.defeatscript" }]
+      "patterns": [
+        {
+          "include": "source.defeatscript"
+        }
+      ]
     }
   }
 }
