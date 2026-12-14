@@ -1,0 +1,743 @@
+import { afterAll, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import {
+  codeActions,
+  colorPresentations,
+  completion,
+  type Diagnostic,
+  definition,
+  diagnostics,
+  doc,
+  documentColors,
+  documentSymbols,
+  foldingRanges,
+  functionList,
+  hover,
+  loadExtensions,
+  meta,
+  positionAt,
+  prepareRename,
+  rename,
+  resetFunctions,
+  semanticTokens,
+  tokenModifiers,
+  tokenTypes,
+} from "../src/server"
+import { scanned, workspaceFiles } from "../src/workspace"
+
+const ds = (text: string) => doc("file:///f.ds", text)
+const pos = (text: string, needle: string, delta = 0) => positionAt(text, text.indexOf(needle) + delta)
+const codes = (list: Diagnostic[]) => list.map((x) => x.code)
+
+/** The text after applying a code action's edits (one per action, as these are). */
+const apply = (text: string, action: { edit?: { changes: Record<string, { range: any; newText: string }[]> } }) => {
+  const edits = Object.values(action.edit?.changes ?? {}).flat()
+  const off = (p: { line: number; character: number }) => {
+    const lines = text.split("\n")
+    return lines.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character
+  }
+  let out = text
+  for (const e of [...edits].sort((a, b) => off(b.range.start) - off(a.range.start)))
+    out = out.slice(0, off(e.range.start)) + e.newText + out.slice(off(e.range.end))
+  return out
+}
+
+const dirs: string[] = []
+const tempDir = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true })
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// diagnostic codes and quick fixes
+
+test("every diagnostic has a stable code", () => {
+  expect(codes(diagnostics(ds("$sendd[x]")))).toEqual(["unknown-function"])
+  expect(codes(diagnostics(ds("$if[$round[1]")))).toEqual(["unclosed-bracket"])
+  expect(codes(diagnostics(ds("$round[abc]")))).toEqual(["arg-type"])
+  expect(codes(diagnostics(ds("$round[1;2;3]")))).toEqual(["arity"])
+  expect(codes(diagnostics(ds("$round")))).toEqual(["arity"])
+  expect(codes(diagnostics(ds("$function[x;y]")))).toContain("unsafe")
+  expect(codes(diagnostics(ds("$logger[Debugg;x]")))).toEqual(["unknown-enum"])
+  expect(codes(diagnostics(ds("$if[1 == ;a;b]")))).toEqual(["syntax"])
+  const e = diagnostics(ds("$logger[Debugg;x]"))[0]
+  expect(e?.data).toEqual({ name: "$logger", index: 0, values: expect.arrayContaining(["Debug", "Info"]) })
+  expect(diagnostics(ds("$round[1;2;3]"))[0]?.data).toEqual({ name: "$round", max: 2 })
+})
+
+test("unknown function: did you mean, up to three, best first", () => {
+  const text = "hi $sendd[x]"
+  const d = ds(text)
+  const actions = codeActions(d, diagnostics(d))
+  expect(actions[0]?.title).toBe("Did you mean `$send`?")
+  expect(actions[0]?.isPreferred).toBe(true)
+  expect(actions.length).toBeLessThanOrEqual(3)
+  expect(apply(text, actions[0] as any)).toBe("hi $send[x]")
+  // the flags stay; a case slip is the first suggestion
+  const flagged = ds("$!#ROUND[1]")
+  const fix = codeActions(flagged, diagnostics(flagged))[0]
+  expect(apply("$!#ROUND[1]", fix as any)).toBe("$!#round[1]")
+  // nothing close: no action
+  const far = ds("$qqqqqqqqqqqq")
+  expect(codeActions(far, diagnostics(far))).toEqual([])
+})
+
+test("unknown function fixes work inside code: strings of TS", () => {
+  const text = 'export const c = { code: "a\\n$sendd[x]" }'
+  const d = doc("file:///c.ts", text)
+  const fix = codeActions(d, diagnostics(d))[0]
+  expect(apply(text, fix as any)).toBe('export const c = { code: "a\\n$send[x]" }')
+})
+
+test("unclosed bracket: insert the missing ] where it makes the code parse", () => {
+  const one = "$if[a;$round[1]"
+  const d = ds(one)
+  const actions = codeActions(d, diagnostics(d))
+  expect(actions.map((a) => a.title)).toEqual(["Insert missing `]` at the end of the code"])
+  expect(apply(one, actions[0] as any)).toBe("$if[a;$round[1]]")
+  expect(diagnostics(ds(apply(one, actions[0] as any)))).toEqual([])
+  // on its line, or at the end of all the code; two missing are both inserted
+  const two = "$if[$round[1;2\nok"
+  const d2 = ds(two)
+  const fixes = codeActions(d2, diagnostics(d2))
+  expect(fixes.map((a) => a.title)).toEqual([
+    "Insert missing `]]` at the end of the line",
+    "Insert missing `]]` at the end of the code",
+  ])
+  expect(apply(two, fixes[0] as any)).toBe("$if[$round[1;2]]\nok")
+})
+
+test("invalid enum value: replace with the allowed values, closest first", () => {
+  const text = "$logger[Debugg;x]"
+  const d = ds(text)
+  const actions = codeActions(d, diagnostics(d))
+  expect(actions[0]?.title).toBe("Replace with `Debug`")
+  expect(actions[0]?.isPreferred).toBe(true)
+  expect(actions.map((a) => a.title)).toContain("Replace with `Info`")
+  expect(apply(text, actions[0] as any)).toBe("$logger[Debug;x]")
+})
+
+test("extra arguments: remove them, brackets too when none is allowed", () => {
+  const text = "$round[1;2;3;4]"
+  const d = ds(text)
+  const [fix] = codeActions(d, diagnostics(d))
+  expect(fix?.title).toBe("Remove the 2 extra arguments")
+  expect(apply(text, fix as any)).toBe("$round[1;2]")
+  const none = ds("$ping[x]")
+  const [drop] = codeActions(none, diagnostics(none))
+  expect(apply("$ping[x]", drop as any)).toBe("$ping")
+})
+
+test("unsafe: a command the client runs to allow unsafe functions", () => {
+  const d = ds("$function[x;y]")
+  const unsafe = diagnostics(d).filter((x) => x.code === "unsafe")
+  const [action] = codeActions(d, unsafe)
+  expect(action).toMatchObject({
+    title: "Allow unsafe functions",
+    kind: "quickfix",
+    command: { command: "defeatscript.allowUnsafe" },
+  })
+  expect(action?.command?.arguments).toBeUndefined()
+})
+
+test("code actions ignore other sources, unknown codes and other kinds", () => {
+  const d = ds("$sendd")
+  const [diag] = diagnostics(d)
+  expect(codeActions(d, [{ ...(diag as Diagnostic), source: "other" as any }])).toEqual([])
+  expect(codeActions(d, [{ ...(diag as Diagnostic), code: "constructor" }])).toEqual([])
+  expect(codeActions(d, diagnostics(d), ["refactor"])).toEqual([])
+  expect(codeActions(d, diagnostics(d), ["quickfix"]).length).toBeGreaterThan(0)
+  // a stale diagnostic, whose call is now known, gets no fix
+  expect(codeActions(ds("$send[x]"), [diag as Diagnostic])).toEqual([])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// variables
+
+test("unused $let is a faded hint, $get of a name never set a warning", () => {
+  const text = "$let[a;1]$let[b;2]$get[a]$get[c]$has[d]"
+  const list = diagnostics(ds(text)).filter((x) => x.code.endsWith("variable"))
+  expect(list.map((x) => [x.code, x.severity, x.tags])).toEqual([
+    ["unused-variable", 4, [1]],
+    ["undefined-variable", 2, undefined],
+  ])
+  expect(list[0]?.range).toEqual({ start: pos(text, "b;"), end: pos(text, "b;", 1) })
+  expect(list[1]?.message).toBe('Variable "c" is never set in this script')
+  // the unused one can be removed when its value runs nothing
+  const d = ds(text)
+  const [remove] = codeActions(d, [list[0] as Diagnostic])
+  expect(apply(text, remove as any)).toBe("$let[a;1]$get[a]$get[c]$has[d]")
+  const runs = ds("$let[b;$sendMessage[x]]")
+  expect(
+    codeActions(
+      runs,
+      diagnostics(runs).filter((x) => x.code === "unused-variable"),
+    ),
+  ).toEqual([])
+})
+
+test("variable checks stay quiet when they cannot be sure", () => {
+  const quiet = (text: string) => codes(diagnostics(ds(text))).filter((c) => c.endsWith("variable"))
+  // names set by other functions: $loop, $try, $fn parameters, $httpRequest's result
+  expect(quiet("$loop[3;$get[i];i]$try[$jsonParse[x];$get[err];err]$fn[f;$get[n];n]$get[result]")).toEqual([])
+  // a name read at run time could be any variable; a name set at run time could be any
+  expect(quiet("$let[a;1]$get[$get[k]]")).toEqual(["undefined-variable"])
+  expect(quiet("$let[$get[k];1]$get[z]$let[k;1]")).toEqual([])
+  // dynamic names, escapes, code that does not parse, comments
+  expect(quiet("$get[a\\$b]$let[x;1")).toEqual([])
+  expect(quiet("$c[$get[nothing]]")).toEqual([])
+  // updates read and write
+  expect(quiet("$letSum[n;1]$get[n]")).toEqual([])
+  // across the code: strings of one file
+  const ts = doc("file:///v.ts", 'const a = [{ code: "$let[shared;1]" }, { code: "$get[shared]" }]')
+  expect(codes(diagnostics(ts))).toEqual([])
+  // turned off
+  expect(diagnostics(ds("$let[a;1]"), false, { variables: false })).toEqual([])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// folding
+
+test("calls spanning lines fold, comments as comments, in .ds and code: strings", () => {
+  const text = "$if[$get[x] == 1;\n  yes;\n  no\n]\n$c[a\nnote]\n$round[1]"
+  expect(foldingRanges(ds(text))).toEqual([
+    { startLine: 0, endLine: 2 },
+    { startLine: 4, endLine: 5, kind: "comment" },
+  ])
+  const BT = "`"
+  const ts = doc("file:///f.ts", `x = {\n  code: ${BT}$if[a == b;\n    $round[1];\n    no]${BT},\n}`)
+  expect(foldingRanges(ts)).toEqual([{ startLine: 1, endLine: 3 }])
+  expect(foldingRanges(ds("$if[a;b"))).toEqual([])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// semantic tokens
+
+/** The tokens decoded: [line, character, text, type, modifiers]. */
+const decode = (text: string, data: number[]) => {
+  const lines = text.split("\n")
+  const out: [number, number, string, string, string[]][] = []
+  let line = 0
+  let char = 0
+  for (let i = 0; i < data.length; i += 5) {
+    const [dl, dc, len, type, mods] = data.slice(i, i + 5) as number[]
+    line += dl as number
+    char = dl ? (dc as number) : char + (dc as number)
+    out.push([
+      line,
+      char,
+      (lines[line] ?? "").slice(char, char + (len as number)),
+      tokenTypes[type as number] as string,
+      tokenModifiers.filter((_, b) => (mods as number) & (1 << b)),
+    ])
+  }
+  return out
+}
+
+test("semantic tokens: functions, variables, operators, literals, comments, flags", () => {
+  expect(tokenTypes).toEqual([
+    "function",
+    "variable",
+    "number",
+    "operator",
+    "comment",
+    "string",
+    "keyword",
+    "parameter",
+    "event",
+  ])
+  expect(tokenModifiers).toEqual(["unknown", "unsafe", "deprecated", "declaration", "defaultLibrary"])
+  const text = '$let[x;5]$if[$get[x] >= 2 && "a b" != c;$!#sendd[1];true]$c[note\nmore]$function[a;b]'
+  const tokens = decode(text, semanticTokens(ds(text)).data)
+  expect(tokens).toEqual([
+    [0, 0, "$let", "function", ["defaultLibrary"]],
+    [0, 5, "x", "variable", ["declaration"]],
+    [0, 7, "5", "number", []],
+    [0, 9, "$if", "function", ["defaultLibrary"]],
+    [0, 13, "$get", "function", ["defaultLibrary"]],
+    [0, 18, "x", "variable", []],
+    [0, 21, ">=", "operator", []],
+    [0, 24, "2", "number", []],
+    [0, 26, "&&", "operator", []],
+    [0, 29, '"a b"', "string", []],
+    [0, 35, "!=", "operator", []],
+    [0, 40, "$!#", "keyword", []],
+    [0, 43, "sendd", "function", ["unknown"]],
+    [0, 52, "true", "keyword", []],
+    [0, 57, "$c[note", "comment", []],
+    [1, 0, "more]", "comment", []],
+    [1, 5, "$function", "function", ["unsafe", "defaultLibrary"]],
+  ])
+  // a range keeps only its lines
+  const ranged = decode(
+    text,
+    semanticTokens(ds(text), { start: { line: 1, character: 0 }, end: { line: 1, character: 9 } }).data,
+  )
+  expect(ranged.map((t) => t[2])).toEqual(["more]", "$function"])
+})
+
+test("semantic tokens map into code: strings and mark local functions and events", () => {
+  const text = 'const c = { type: "messageCreate", code: "$fn[greet;$get[n];n]$call[greet;1]" }'
+  const tokens = decode(text, semanticTokens(doc("file:///t.ts", text)).data)
+  expect(tokens.map(([, c, t, type, mods]) => [c, t, type, mods.join(",")])).toEqual([
+    [19, "messageCreate", "event", ""],
+    [42, "$fn", "function", "defaultLibrary"],
+    [46, "greet", "function", "declaration"],
+    [52, "$get", "function", "defaultLibrary"],
+    [57, "n", "variable", ""],
+    [60, "n", "parameter", "declaration"],
+    [62, "$call", "function", "defaultLibrary"],
+    [68, "greet", "function", ""],
+    [74, "1", "number", ""],
+  ])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// colours
+
+test("colours: colour arguments and #hex anywhere, with presentations", () => {
+  const text = "$color[#5865F2]$addContainer[x;Red]$editRoleColors[g;r;16711680;#0f0]$send[#abc]$send[Red]$send[123]"
+  const d = ds(text)
+  const colors = documentColors(d)
+  const at = (c: (typeof colors)[number]) => text.slice(c.range.start.character, c.range.end.character)
+  expect(colors.map(at)).toEqual(["#5865F2", "Red", "16711680", "#0f0", "#abc"])
+  expect(colors[0]?.color).toEqual({ red: 0x58 / 255, green: 0x65 / 255, blue: 0xf2 / 255, alpha: 1 })
+  expect(colors[2]?.color).toMatchObject({ red: 1, green: 0, blue: 0 })
+  const blue = { red: 0, green: 0, blue: 1, alpha: 1 }
+  expect(colorPresentations(d, blue, (colors[0] as any).range).map((p) => p.label)).toEqual(["#0000FF"])
+  expect(colorPresentations(d, blue, (colors[3] as any).range).map((p) => p.label)).toEqual(["#0000ff"])
+  expect(colorPresentations(d, blue, (colors[2] as any).range).map((p) => p.label)).toEqual(["255", "#0000FF"])
+  expect(colorPresentations(d, blue, (colors[1] as any).range).map((p) => p.label)).toEqual(["#0000FF", "255"])
+  // in a code: string, but not when an escape makes the text differ from the value
+  const ts = doc("file:///c.ts", 'x = { code: "$color[#ff0000]$color[\\x23ff0000]" }')
+  expect(documentColors(ts)).toHaveLength(1)
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// hover, completion
+
+test("hover explains $! and $# flags and condition operators", () => {
+  const text = "$!#round[1] $if[$get[a] <= 2 || !b;x]"
+  const d = ds(text)
+  expect(hover(d, pos(text, "!#"))?.contents.value).toContain("outputs nothing")
+  expect(hover(d, pos(text, "#r"))?.contents.value).toContain("stops the command quietly")
+  expect(hover(d, pos(text, "round"))?.contents.value).toContain("$round[")
+  const le = hover(d, pos(text, "<="))
+  expect(le?.contents.value).toContain("less than or equal")
+  expect(le?.range).toEqual({ start: pos(text, "<="), end: pos(text, "<=", 2) })
+  expect(hover(d, pos(text, "||", 1))?.contents.value).toContain("or")
+  expect(hover(d, pos(text, "!b"))?.contents.value).toContain("not")
+  // not a condition argument: nothing
+  expect(hover(ds("$send[a == b]"), { line: 0, character: 8 })).toBeNull()
+})
+
+test("events next to code: hover, diagnostics, quick fix and completion", () => {
+  const text = 'export default [\n  { type: "guildMemberAdd", code: "hi" },\n  { type: "messageCreat", code: "x" },\n]'
+  const d = doc("file:///e.ts", text)
+  const h = hover(d, pos(text, "guildMember", 3))
+  expect(h?.contents.value).toContain("GUILD_MEMBER_ADD")
+  expect(h?.contents.value).toContain("`GuildMembers`")
+  const list = diagnostics(d)
+  expect(list.map((x) => [x.code, x.severity])).toEqual([["unknown-event", 2]])
+  expect(list[0]?.range).toEqual({ start: pos(text, "messageCreat"), end: pos(text, "messageCreat", 12) })
+  const [fix] = codeActions(d, list)
+  expect(fix?.title).toBe("Replace with `messageCreate`")
+  expect(apply(text, fix as any)).toContain('type: "messageCreate"')
+  const items = completion(d, pos(text, "guildMember", 2))
+  expect(items.map((i) => i.label)).toEqual(expect.arrayContaining(["messageCreate", "interactionCreate", "guild"]))
+  expect((items[0] as any).textEdit.range).toEqual({ start: pos(text, "guildMember"), end: pos(text, '", code: "hi') })
+  // slash command types are known; a type with no code: next to it is not looked at
+  expect(diagnostics(doc("file:///s.ts", '({ type: "guild", code: "x" }, { type: "nope" })'))).toEqual([])
+})
+
+test("true and false complete in boolean arguments", () => {
+  const text = "$addContainer[x;#fff;"
+  const items = completion(ds(text), { line: 0, character: text.length })
+  expect(items.map((i) => i.label)).toEqual(["true", "false"])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// symbols, rename, definition
+
+test("document symbols: local functions, and in TS/JS each code: named by its object", () => {
+  const text =
+    'export default [\n  { name: "ping", code: "$fn[greet;hi;who]pong" },\n  { type: "messageCreate", code: "x" },\n]'
+  const symbols = documentSymbols(doc("file:///s.ts", text))
+  expect(symbols.map((s) => [s.name, s.kind, s.children?.map((c) => c.name)])).toEqual([
+    ["ping", 12, ["greet"]],
+    ["messageCreate", 24, []],
+  ])
+  expect(symbols[0]?.selectionRange).toEqual({ start: pos(text, "ping"), end: pos(text, "ping", 4) })
+  expect(symbols[0]?.children?.[0]?.detail).toBe("$fn [who]")
+  expect(documentSymbols(ds("$localFunction[a;x]\n$fn[b;y]")).map((s) => s.name)).toEqual(["a", "b"])
+})
+
+test("rename variables and local functions within one code region", () => {
+  const text = 'a = { code: "$let[n;1]$get[n]$letSum[n;2]" }\nb = { code: "$get[n]" }'
+  const d = doc("file:///r.ts", text)
+  expect(prepareRename(d, pos(text, "n;1"))).toEqual({
+    range: { start: pos(text, "n;1"), end: pos(text, "n;1", 1) },
+    placeholder: "n",
+  })
+  const edit = rename(d, pos(text, "n]"), "count")
+  expect(apply(text, { edit } as any)).toBe(
+    'a = { code: "$let[count;1]$get[count]$letSum[count;2]" }\nb = { code: "$get[n]" }',
+  )
+  const fns = "$fn[greet;Hi $get[who];who]$call[greet;x]$callLocalFunction[greet]"
+  const f = ds(fns)
+  expect(apply(fns, { edit: rename(f, pos(fns, "greet]"), "hello") } as any)).toBe(
+    "$fn[hello;Hi $get[who];who]$call[hello;x]$callLocalFunction[hello]",
+  )
+  // a parameter and the $get of it
+  expect(apply(fns, { edit: rename(f, pos(fns, "who]"), "name") } as any)).toBe(
+    "$fn[greet;Hi $get[name];name]$call[greet;x]$callLocalFunction[greet]",
+  )
+  // not on a name; a name also plain text of another function (maybe a $loop variable): refused
+  expect(prepareRename(d, pos(text, "let"))).toBeNull()
+  expect(prepareRename(ds("$loop[2;$get[i];i]"), { line: 0, character: 13 })).toBeNull()
+  expect(() => rename(f, pos(fns, "greet]"), "bad name")).toThrow()
+})
+
+test("go to definition opens an extension's source at its name", async () => {
+  const dir = tempDir("lsp-def-")
+  writeFileSync(
+    join(dir, "defs.mjs"),
+    'const run = () => 1\nexport default [\n  { name: "$lspDefOne", run },\n  {\n    "name": \'$lspDefTwo\', run },\n]\n',
+  )
+  const result = await loadExtensions(["./defs.mjs"], dir)
+  expect(result.loaded).toEqual(["./defs.mjs"])
+  expect(meta.get("$lspDefOne")?.file).toBe(join(dir, "defs.mjs"))
+  const text = "$lspDefOne $lspDefTwo"
+  const one = definition(ds(text), pos(text, "DefOne"))
+  expect(one).toEqual({
+    uri: pathToFileURL(join(dir, "defs.mjs")).href,
+    range: { start: { line: 2, character: 11 }, end: { line: 2, character: 21 } },
+  })
+  expect(definition(ds(text), pos(text, "DefTwo"))?.range.start).toEqual({ line: 4, character: 13 })
+  // built-ins have no file; local functions still resolve
+  expect(definition(ds("$round[1]"), { line: 0, character: 2 })).toBeNull()
+})
+
+test("functionList describes every known function", () => {
+  const list = functionList()
+  const round = list.find((f) => f.name === "$round")
+  expect(round).toMatchObject({
+    module: expect.any(String),
+    args: [{ kind: "number" }, { kind: "number", optional: true }],
+  })
+  const logger = list.find((f) => f.name === "$logger")
+  expect(logger?.args[0]?.values).toContain("Debug")
+  expect(list.find((f) => f.name === "$function")?.tier).toBe("unsafe")
+  expect(list.length).toBe(meta.size)
+})
+
+test("a fresh load reads an extension's file again; resetFunctions forgets extensions", async () => {
+  const dir = tempDir("lsp-reload-")
+  const file = join(dir, "re.mjs")
+  writeFileSync(file, 'export default [{ name: "$lspReloadA", run: () => 1 }]\n')
+  await loadExtensions(["./re.mjs"], dir)
+  writeFileSync(file, 'export default [{ name: "$lspReloadB", run: () => 1 }]\n')
+  resetFunctions()
+  expect(meta.has("$lspReloadA")).toBe(false)
+  expect(meta.has("$round")).toBe(true)
+  const result = await loadExtensions(["./re.mjs"], dir, { fresh: true })
+  expect(result.loaded).toEqual(["./re.mjs"])
+  expect(meta.has("$lspReloadB")).toBe(true)
+  expect(codes(diagnostics(ds("$lspReloadB $lspReloadA")))).toEqual(["unknown-function"])
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// workspace scan
+
+test("workspaceFiles reads source files, skipping dependencies, output, hidden folders and big files", async () => {
+  const dir = tempDir("lsp-scan-")
+  for (const sub of ["src", "node_modules/x", "dist", ".git", ".hidden"]) mkdirSync(join(dir, sub), { recursive: true })
+  for (const f of [
+    "a.ds",
+    "src/b.ts",
+    "src/c.jsx",
+    "src/d.d.ts",
+    "src/e.txt",
+    "node_modules/x/f.js",
+    "dist/g.js",
+    ".git/h.js",
+    ".hidden/i.ds",
+  ])
+    writeFileSync(join(dir, f), "x")
+  writeFileSync(join(dir, "src/big.js"), "x".repeat(2000))
+  const found: string[] = []
+  for await (const f of workspaceFiles([dir], { maxBytes: 1000 })) found.push(f.path.slice(dir.length + 1))
+  expect(found.sort()).toEqual(["a.ds", "src/b.ts", "src/c.jsx"])
+  const capped: string[] = []
+  for await (const f of workspaceFiles([dir], { maxFiles: 2 })) capped.push(f.path)
+  expect(capped).toHaveLength(2)
+  expect(scanned(join(dir, "src/b.ts"), dir)).toBe(true)
+  expect(scanned(join(dir, "node_modules/x/f.js"), dir)).toBe(false)
+  expect(scanned(join(dir, "src/d.d.ts"), dir)).toBe(false)
+})
+
+// ---------------------------------------------------------------------------------------------------------
+// the server process
+
+const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
+type Wait = { until: (m: any) => boolean }
+
+/**
+ * Runs the server from source and writes each part in turn; a `{ until }` waits for a message, a function
+ * runs then (to change a file between messages) and gives the part to write.
+ */
+const session = async (input: (string | Wait | (() => string))[]) => {
+  const proc = Bun.spawn(["bun", `${import.meta.dir}/../src/main.ts`], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const messages: any[] = []
+  let buf = Buffer.alloc(0)
+  const reading = (async () => {
+    for await (const chunk of proc.stdout) {
+      buf = Buffer.concat([buf, chunk])
+      for (;;) {
+        const head = buf.indexOf("\r\n\r\n")
+        const length = Number(/Content-Length: (\d+)/.exec(buf.subarray(0, head).toString())?.[1])
+        if (head < 0 || buf.length < head + 4 + length) break
+        messages.push(JSON.parse(buf.subarray(head + 4, head + 4 + length).toString()))
+        buf = buf.subarray(head + 4 + length)
+      }
+    }
+  })()
+  for (const part of input) {
+    if (typeof part === "object") {
+      for (const end = Date.now() + 5000; !messages.some(part.until); await Bun.sleep(10))
+        if (Date.now() > end) {
+          proc.kill()
+          throw new Error(`timed out waiting: ${JSON.stringify(messages)}`)
+        }
+      continue
+    }
+    proc.stdin.write(typeof part === "function" ? part() : part)
+    await proc.stdin.flush()
+    await Bun.sleep(20)
+  }
+  proc.stdin.end()
+  await reading
+  await proc.exited
+  return messages
+}
+
+const reply = (id: number) => ({ until: (m: any) => m.id === id })
+const result = (messages: any[], id: number) => messages.find((m) => m.id === id)?.result
+const open = (uri: string, text: string, languageId = "defeatscript") =>
+  rpc({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId, version: 1, text } } })
+const end = [rpc({ id: 999, method: "shutdown" }), reply(999), rpc({ method: "exit" })]
+const published = (messages: any[], uri: string) =>
+  messages.filter((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri)
+
+test("the server advertises the new capabilities and answers their requests", async () => {
+  const text = "$sendd[x]\n$if[a == b;\n  $color[#fff];\n  no\n]"
+  const uri = "file:///p.ds"
+  const td = { textDocument: { uri } }
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: { capabilities: { textDocument: { rename: { prepareSupportDefaultBehavior: 1 } } } },
+    }),
+    reply(1),
+    open(uri, text),
+    rpc({ id: 2, method: "textDocument/foldingRange", params: td }),
+    rpc({ id: 3, method: "textDocument/semanticTokens/full", params: td }),
+    rpc({ id: 4, method: "textDocument/documentColor", params: td }),
+    rpc({ id: 5, method: "textDocument/documentSymbol", params: td }),
+    rpc({ id: 6, method: "textDocument/prepareRename", params: { ...td, position: { line: 0, character: 0 } } }),
+    rpc({ id: 7, method: "defeatscript/functions" }),
+    {
+      until: (m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri,
+    },
+    reply(7),
+    ...end,
+  ])
+  const caps = result(messages, 1).capabilities
+  expect(caps.codeActionProvider).toEqual({ codeActionKinds: ["quickfix"] })
+  expect(caps.foldingRangeProvider).toBe(true)
+  expect(caps.semanticTokensProvider).toEqual({ legend: { tokenTypes, tokenModifiers }, full: true, range: true })
+  expect(caps.colorProvider).toBe(true)
+  expect(caps.documentSymbolProvider).toBe(true)
+  expect(caps.renameProvider).toEqual({ prepareProvider: true })
+  expect(caps.executeCommandProvider).toEqual({ commands: ["defeatscript.reloadExtensions"] })
+  expect(result(messages, 2)).toEqual([{ startLine: 1, endLine: 3 }])
+  expect(result(messages, 3).data.length).toBeGreaterThan(0)
+  expect(result(messages, 4)).toHaveLength(1)
+  expect(result(messages, 5)).toEqual([])
+  expect(result(messages, 6)).toEqual({ defaultBehavior: true })
+  expect(result(messages, 7).find((f: any) => f.name === "$round").args[0]).toEqual({ kind: "number" })
+  const diags = published(messages, uri).at(-1).params.diagnostics
+  expect(diags.map((x: any) => x.code)).toEqual(["unknown-function"])
+  // with the diagnostic the editor sends back, a quick fix
+  const fixes = await session([
+    rpc({ id: 1, method: "initialize", params: {} }),
+    reply(1),
+    open(uri, text),
+    rpc({
+      id: 2,
+      method: "textDocument/codeAction",
+      params: { ...td, range: diags[0].range, context: { diagnostics: diags } },
+    }),
+    reply(2),
+    ...end,
+  ])
+  expect(result(fixes, 2)[0].title).toBe("Did you mean `$send`?")
+})
+
+test("semantic tokens are left to TypeScript in TS/JS files", async () => {
+  const uri = "file:///t.ts"
+  const messages = await session([
+    rpc({ id: 1, method: "initialize", params: {} }),
+    reply(1),
+    open(uri, 'x = { code: "$round[1]" }', "typescript"),
+    rpc({ id: 2, method: "textDocument/semanticTokens/full", params: { textDocument: { uri } } }),
+    rpc({ id: 3, method: "textDocument/documentColor", params: { textDocument: { uri } } }),
+    reply(3),
+    ...end,
+  ])
+  expect(result(messages, 2)).toBeNull()
+  expect(result(messages, 3)).toEqual([])
+})
+
+test("feature toggles turn features off, and a missing features object means the defaults", async () => {
+  const uri = "file:///t.ds"
+  const td = { textDocument: { uri } }
+  const off = Object.fromEntries(
+    [
+      "diagnostics",
+      "completion",
+      "hover",
+      "signatureHelp",
+      "folding",
+      "semanticTokens",
+      "colors",
+      "quickFixes",
+      "variables",
+    ].map((k) => [k, false]),
+  )
+  const text = "$let[zz;1]$sendd[x]$color[#fff]\n$if[a;\nb]"
+  const at = { ...td, position: { line: 0, character: 2 } }
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: { initializationOptions: { features: { ...off, workspaceDiagnostics: false } } },
+    }),
+    reply(1),
+    open(uri, text),
+    rpc({ id: 2, method: "textDocument/completion", params: at }),
+    rpc({ id: 3, method: "textDocument/hover", params: at }),
+    rpc({ id: 4, method: "textDocument/signatureHelp", params: at }),
+    rpc({ id: 5, method: "textDocument/foldingRange", params: td }),
+    rpc({ id: 6, method: "textDocument/semanticTokens/full", params: td }),
+    rpc({ id: 7, method: "textDocument/documentColor", params: td }),
+    rpc({ id: 8, method: "textDocument/codeAction", params: { ...td, range: at, context: { diagnostics: [] } } }),
+    reply(8),
+    // only variables off
+    rpc({
+      method: "workspace/didChangeConfiguration",
+      params: { settings: { defeatscript: { features: { variables: false } } } },
+    }),
+    { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 1) },
+    // no features at all: every default, variables back on
+    rpc({ method: "workspace/didChangeConfiguration", params: { settings: { defeatscript: {} } } }),
+    { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 2) },
+    rpc({ id: 9, method: "textDocument/foldingRange", params: td }),
+    reply(9),
+    ...end,
+  ])
+  expect(published(messages, uri)[0].params.diagnostics).toEqual([])
+  for (const id of [2, 3, 4, 6]) expect(result(messages, id)).toBeNull()
+  for (const id of [5, 7, 8]) expect(result(messages, id)).toEqual([])
+  expect(result(messages, 9)).toEqual([{ startLine: 1, endLine: 2 }])
+})
+
+test("workspace diagnostics: closed files are checked from disk, updated and cleared on watched-file events", async () => {
+  const dir = tempDir("lsp-ws-")
+  mkdirSync(join(dir, "src"))
+  mkdirSync(join(dir, "node_modules"))
+  writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$sendd[1]" }\n')
+  writeFileSync(join(dir, "src", "plain.ts"), "export const x = 1\n")
+  writeFileSync(join(dir, "node_modules", "dep.ds"), "$sendd")
+  writeFileSync(join(dir, "ok.ds"), "$round[1]")
+  const cmd = pathToFileURL(join(dir, "src", "cmd.ts")).href
+  const has = (uri: string, n: number) => ({
+    until: (m: any) => published([m], uri).some((x) => x.params.diagnostics.length === n),
+  })
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: {
+        workspaceFolders: [{ uri: pathToFileURL(dir).href, name: "ws" }],
+        capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } },
+        initializationOptions: { features: { workspaceDiagnostics: true } },
+      },
+    }),
+    reply(1),
+    rpc({ method: "initialized", params: {} }),
+    has(cmd, 1),
+    { until: (m) => m.method === "client/registerCapability" },
+    // fixed on disk: the warning goes
+    () => {
+      writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$send[1]" }\n')
+      return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })
+    },
+    has(cmd, 0),
+    // broken again, then deleted
+    () => {
+      writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$sendd[2]" }\n')
+      return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })
+    },
+    has(cmd, 1),
+    rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 3 }] } }),
+    has(cmd, 0),
+    ...end,
+  ])
+  const uris = new Set(messages.filter((m) => m.method === "textDocument/publishDiagnostics").map((m) => m.params.uri))
+  expect([...uris]).toEqual([cmd])
+  const watch = messages.find((m) => m.method === "client/registerCapability")
+  expect(watch.params.registrations[0].method).toBe("workspace/didChangeWatchedFiles")
+})
+
+test("workspace/executeCommand reloads extensions from disk", async () => {
+  const dir = tempDir("lsp-cmd-")
+  const file = join(dir, "ext.mjs")
+  writeFileSync(file, 'export default [{ name: "$lspCmdOld", run: () => 1 }]\n')
+  const uri = "file:///x.ds"
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: { rootUri: pathToFileURL(dir).href, initializationOptions: { extensions: ["./ext.mjs"] } },
+    }),
+    reply(1),
+    open(uri, "$lspCmdNew $lspCmdOld"),
+    { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 1) },
+    () => {
+      writeFileSync(file, 'export default [{ name: "$lspCmdNew", run: () => 1 }]\n')
+      return rpc({ id: 2, method: "workspace/executeCommand", params: { command: "defeatscript.reloadExtensions" } })
+    },
+    reply(2),
+    rpc({ id: 3, method: "workspace/executeCommand", params: { command: "defeatscript.allowUnsafe" } }),
+    reply(3),
+    ...end,
+  ])
+  expect(result(messages, 2)).toEqual({ loaded: ["./ext.mjs"], failed: [] })
+  const last = published(messages, uri).at(-1).params.diagnostics
+  expect(last.map((x: any) => x.message)).toEqual([expect.stringContaining("$lspCmdOld")])
+  expect(messages.find((m) => m.id === 3)?.error).toBeDefined()
+})

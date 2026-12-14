@@ -42,7 +42,14 @@ mock.module("vscode-languageclient/node", () => ({
 
 test("an untrusted workspace sends no extensions, even user-level ones, until trust is granted", async () => {
   const { activate } = await import("../vscode/src/extension")
-  await activate({ extensionPath: "/ext", subscriptions: [] } as any)
+  // this mock has no window: the UI part fails and is logged, the language client still starts
+  const logError = console.error
+  console.error = () => {}
+  try {
+    await activate({ extensionPath: "/ext", subscriptions: [] } as any)
+  } finally {
+    console.error = logError
+  }
   const init = () =>
     typeof state.options.initializationOptions === "function"
       ? state.options.initializationOptions()
