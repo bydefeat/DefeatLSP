@@ -2,10 +2,10 @@
   "name": "defeatscript",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "bydefeat",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "LGPL-3.0-or-later",
   "repository": "github:bydefeat/DefeatLSP",
   "engines": {
     "vscode": "^1.90.0"

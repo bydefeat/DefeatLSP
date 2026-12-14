@@ -70,3 +70,7 @@ Loading an extension runs its code. With `initializationOptions.trusted: false` 
 ```sh
 bun test
 ```
+
+## License
+
+[LGPL-3.0-or-later](LICENSE): the GNU Lesser General Public License, version 3 or (at your option) any later version. It adds permissions to the GNU General Public License version 3, in [COPYING](COPYING).
