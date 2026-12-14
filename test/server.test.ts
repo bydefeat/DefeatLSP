@@ -210,6 +210,35 @@ test("extension functions load from a module and stop being unknown", async () =
   }
 })
 
+test("a module repeating a built-in's name keeps the built-in usable; a throwing export skips only itself", async () => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { loadExtensions } = await import("../src/server")
+  const dir = mkdtempSync(join(tmpdir(), "lsp-dup-"))
+  try {
+    const fn = (name: string, d: string) => `{ name: "${name}", description: "${d}", args: [], run: () => 1 }`
+    // the same function as a module and again in an array, as packages that export both do
+    writeFileSync(
+      join(dir, "dup.mjs"),
+      `const f = ${fn("$toUpperCase", "overridden")}\nexport const ext = { name: "dup", functions: [f] }\nexport const all = [f, ${fn("$lspDupThing", "x")}]\n`,
+    )
+    writeFileSync(
+      join(dir, "partial.mjs"),
+      `export const good = [${fn("$lspPartialThing", "ok")}]\nexport const definitions = () => { throw new Error("needs config") }\n`,
+    )
+    const result = await loadExtensions(["./dup.mjs", "./partial.mjs"], dir)
+    expect(result.loaded).toEqual(["./dup.mjs", "./partial.mjs"])
+    expect(result.failed).toEqual([
+      { specifier: "./partial.mjs", error: "some exports were skipped: definitions: needs config" },
+    ])
+    const d = doc("file:///a.ds", "$toUpperCase $toLowerCase[b] $lspDupThing $lspPartialThing")
+    expect(diagnostics(d).map((x) => x.message)).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("initializationOptions.extensions loads functions from the workspace and republishes", async () => {
   const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")

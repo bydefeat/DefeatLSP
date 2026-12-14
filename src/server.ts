@@ -59,17 +59,18 @@ const sourcesOf = (name: string, value: unknown): Source[] => {
   return []
 }
 
-/** Adds functions to the registry the checker, completion and hover use; later ones replace earlier ones. */
+/**
+ * Adds functions to the registry the checker, completion and hover use; later ones replace earlier ones.
+ * The list is settled first (one function per name, the last), then applied in one step, so a repeated
+ * name never removes a built-in without putting something back. Returns how many names were set.
+ */
 export function useFunctions(...sources: Source[]): number {
-  let n = 0
-  for (const src of sources) {
-    registry.replace(...src.functions)
-    for (const fn of src.functions) {
-      meta.set(fn.name, { fn, module: src.name ?? "extension" })
-      n++
-    }
-  }
-  return n
+  const latest = new Map<string, { fn: FunctionDef; module: string }>()
+  for (const src of sources)
+    for (const fn of src.functions) if (isFunctionDef(fn)) latest.set(fn.name, { fn, module: src.name ?? "extension" })
+  registry.replace(...[...latest.values()].map((m) => m.fn))
+  for (const [name, m] of latest) meta.set(name, m)
+  return latest.size
 }
 
 /**
@@ -96,13 +97,23 @@ export async function loadExtensions(
         specifier.startsWith(".") || isAbsolute(specifier) ? resolve(root, specifier) : require.resolve(specifier)
       const mod = (await import(pathToFileURL(path).href)) as Record<string, unknown>
       const sources: Source[] = []
-      for (const [key, value] of Object.entries(mod)) {
-        if (key === "definitions" && typeof value === "function") sources.push(...sourcesOf(specifier, await value()))
-        else sources.push(...sourcesOf(specifier, value))
+      const broken: string[] = []
+      // one export that throws (a getter, a definitions() that needs config) must not hide the others
+      for (const key of Object.keys(mod)) {
+        try {
+          const value = mod[key]
+          if (key === "definitions" && typeof value === "function") sources.push(...sourcesOf(specifier, await value()))
+          else sources.push(...sourcesOf(specifier, value))
+        } catch (e) {
+          broken.push(`${key}: ${e instanceof Error ? e.message : String(e)}`)
+        }
       }
-      if (!sources.length) throw new Error("exports no DefeatScript functions")
+      if (!sources.length)
+        throw new Error(broken.length ? `no usable export (${broken.join("; ")})` : "exports no DefeatScript functions")
+      // everything from this module is applied together, after it has all been read
       useFunctions(...sources)
       loaded.push(specifier)
+      if (broken.length) failed.push({ specifier, error: `some exports were skipped: ${broken.join("; ")}` })
     } catch (e) {
       failed.push({ specifier, error: e instanceof Error ? e.message : String(e) })
     }
