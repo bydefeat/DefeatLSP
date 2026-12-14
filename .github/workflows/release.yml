@@ -1,18 +1,25 @@
 name: Release
 
+# Every push to main whose package.json version has no v<version> tag yet is released: tested,
+# built, tagged with a GitHub release (notes from CHANGELOG.md), then published.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  vsix:
+  release:
     runs-on: ubuntu-latest
     env:
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
       GH_TOKEN: ${{ github.token }}
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,36 +35,57 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: The tag is the extension's version
-        run: |
-          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
-          test "v$(node -p 'require("./vscode/package.json").version')" = "$GITHUB_REF_NAME"
+          registry-url: https://registry.npmjs.org
+      - name: What is left to release?
+        id: version
         working-directory: DefeatLSP
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          new=true
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1 && new=false
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "work=$new" >> "$GITHUB_OUTPUT"
+      - name: The extension has the same version
+        if: steps.version.outputs.new == 'true'
+        working-directory: DefeatLSP
+        run: test "$(node -p 'require("./vscode/package.json").version')" = "${{ steps.version.outputs.version }}"
       - run: bun install --frozen-lockfile && bun run build
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatScript
       - run: bun install --frozen-lockfile
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
       - run: bun run lint
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
       - run: bun run typecheck
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
       - run: bun test
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
       - run: bun run build
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
-      - name: Package the VS Code extension
-        run: bunx @vscode/vsce package --no-dependencies -o "defeatscript-${GITHUB_REF_NAME#v}.vsix"
+      - run: bunx @vscode/vsce package --no-dependencies -o "defeatscript-${{ steps.version.outputs.version }}.vsix"
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP/vscode
-      - name: Attach it to the GitHub release
+      - name: Create the tag and the GitHub release
+        if: steps.version.outputs.new == 'true'
+        working-directory: DefeatLSP
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file ../CHANGELOG.md
-          gh release upload "$GITHUB_REF_NAME" "defeatscript-${GITHUB_REF_NAME#v}.vsix" --repo "$GITHUB_REPOSITORY" --clobber
+          v="${{ steps.version.outputs.version }}"
+          awk -v h="## $v" '$0 == h { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "v$v" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "DefeatLSP $v" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Attach the .vsix to the release
+        if: steps.version.outputs.new == 'true'
         working-directory: DefeatLSP/vscode
+        run: gh release upload "v${{ steps.version.outputs.version }}" "defeatscript-${{ steps.version.outputs.version }}.vsix" --repo "$GITHUB_REPOSITORY" --clobber
       - name: Publish to the VS Code Marketplace
-        if: env.VSCE_PAT != ''
-        run: bunx @vscode/vsce publish --no-dependencies --packagePath "defeatscript-${GITHUB_REF_NAME#v}.vsix" -p "$VSCE_PAT"
+        if: steps.version.outputs.new == 'true' && env.VSCE_PAT != ''
         working-directory: DefeatLSP/vscode
+        run: bunx @vscode/vsce publish --no-dependencies --packagePath "defeatscript-${{ steps.version.outputs.version }}.vsix" -p "$VSCE_PAT"
       - name: No VSCE_PAT secret
-        if: env.VSCE_PAT == ''
+        if: steps.version.outputs.new == 'true' && env.VSCE_PAT == ''
         run: echo "::warning::VSCE_PAT is not set, so the extension was not published to the Marketplace. The .vsix is attached to the release."
