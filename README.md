@@ -14,6 +14,8 @@ bun run build
 
 Setting `defeatscript.allowUnsafe` (passed as `initializationOptions.allowUnsafe`) stops unsafe functions from being reported.
 
+Setting `defeatscript.extensions` (passed as `initializationOptions.extensions`) lists packages or files whose functions are checked, completed and documented like built-ins, for example `["@bydefeat/defeatdb", "@bydefeat/canvas", "./src/functions.js"]`. Names resolve from the workspace folder. From each module the server takes every exported extension, module or array of functions, and calls an export named `definitions` if there is one. A module that cannot be loaded is logged in the output panel. Restart the server after changing the setting.
+
 ## Features
 
 - Diagnostics on open and change, using the library's parser and checker against stdlib plus all built-in Discord modules.
