@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: write
+  # Marketplace trusted publishing (OIDC)
+  id-token: write
 
 concurrency:
   group: release
@@ -19,7 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,9 +46,15 @@ jobs:
           new=true
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1 && new=false
           echo "new=$new" >> "$GITHUB_OUTPUT"
-          echo "work=$new" >> "$GITHUB_OUTPUT"
+          # the Marketplace is published on its own: a version tagged before publishing worked is published later
+          id="$(node -p 'const p = require("./vscode/package.json"); p.publisher + "." + p.name')"
+          shown=$(npx -y @vscode/vsce show "$id" --json 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log((JSON.parse(s).versions ?? []).map((v) => v.version).join(" ")) } catch { console.log("") } })')
+          publish=true
+          case " $shown " in *" $version "*) publish=false ;; esac
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$new" = true ] || [ "$publish" = true ]; then echo "work=true" >> "$GITHUB_OUTPUT"; else echo "work=false" >> "$GITHUB_OUTPUT"; fi
       - name: The extension has the same version
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.work == 'true'
         working-directory: DefeatLSP
         run: test "$(node -p 'require("./vscode/package.json").version')" = "${{ steps.version.outputs.version }}"
       - run: bun install --frozen-lockfile && bun run build
@@ -83,9 +90,8 @@ jobs:
         working-directory: DefeatLSP/vscode
         run: gh release upload "v${{ steps.version.outputs.version }}" "defeatscript-${{ steps.version.outputs.version }}.vsix" --repo "$GITHUB_REPOSITORY" --clobber
       - name: Publish to the VS Code Marketplace
-        if: steps.version.outputs.new == 'true' && env.VSCE_PAT != ''
+        if: steps.version.outputs.publish == 'true'
         working-directory: DefeatLSP/vscode
-        run: bunx @vscode/vsce publish --no-dependencies --packagePath "defeatscript-${{ steps.version.outputs.version }}.vsix" -p "$VSCE_PAT"
-      - name: No VSCE_PAT secret
-        if: steps.version.outputs.new == 'true' && env.VSCE_PAT == ''
-        run: echo "::warning::VSCE_PAT is not set, so the extension was not published to the Marketplace. The .vsix is attached to the release."
+        run: |
+          if npx -y @vscode/vsce publish --oidc --no-dependencies --packagePath "defeatscript-${{ steps.version.outputs.version }}.vsix"; then exit 0; fi
+          echo "::warning::Not published to the Marketplace: create the publisher bydefeat and a Trusted Publishing policy for this repository and workflow release.yml (marketplace.visualstudio.com/manage). The next push to main, or Actions, Release, Run workflow, tries again."
