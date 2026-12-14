@@ -80,16 +80,36 @@ export function regions(d: Doc): Region[] {
   return out
 }
 
-const lineStarts = (text: string) => {
+// LSP line terminators are \n, \r\n and \r. The starts of the last text are kept: every diagnostic asks for
+// two positions, and rebuilding the table each time made one pass quadratic in the file size
+let cached: { text: string; starts: number[] } | undefined
+const lineStarts = (text: string): number[] => {
+  if (cached?.text === text) return cached.starts
   const starts = [0]
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1)
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c === 13 && text.charCodeAt(i + 1) === 10) i++
+    if (c === 10 || c === 13) starts.push(i + 1)
+  }
+  cached = { text, starts }
   return starts
+}
+
+/** The line holding offset: the last line start at or before it. */
+const lineOf = (starts: number[], offset: number) => {
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if ((starts[mid] as number) <= offset) lo = mid
+    else hi = mid - 1
+  }
+  return lo
 }
 
 export function positionAt(text: string, offset: number): Position {
   const starts = lineStarts(text)
-  let line = starts.length - 1
-  while ((starts[line] as number) > offset) line--
+  const line = lineOf(starts, offset)
   return { line, character: offset - (starts[line] as number) }
 }
 
@@ -98,7 +118,7 @@ export function offsetAt(text: string, pos: Position): number {
   const start = starts[pos.line]
   if (start === undefined) return text.length
   const next = starts[pos.line + 1]
-  const end = next === undefined ? text.length : next - (text[next - 2] === "\r" ? 2 : 1)
+  const end = next === undefined ? text.length : next - (text.slice(next - 2, next) === "\r\n" ? 2 : 1)
   return Math.min(start + pos.character, end)
 }
 
@@ -113,12 +133,16 @@ export function diagnostics(d: Doc, allowUnsafe = false) {
     try {
       errors = check(parse(r.source), registry, r.source, { allowUnsafe })
     } catch (e) {
-      if (!(e instanceof DefeatError)) throw e
-      errors = [e]
+      // the parser recurses per nesting level: thousands of open $if[ overflow the stack, which must
+      // still end in a diagnostic, or the editor keeps showing the previous ones
+      if (e instanceof RangeError) errors = [new DefeatError("Code is nested too deeply to check")]
+      else if (e instanceof DefeatError) errors = [e]
+      else throw e
     }
     return errors.map((e) => ({
       range: rangeOf(d, r, e.span?.start ?? 0, e.span?.end ?? r.source.length),
-      severity: 1,
+      // functions of extensions (DefeatDB, DefeatCanvas, a bot's own) are not in this registry: a warning
+      severity: e.reason.startsWith("Unknown function") ? 2 : 1,
       source: "defeatscript",
       message: e.reason,
     }))

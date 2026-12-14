@@ -163,3 +163,22 @@ test("framing counts bytes, survives bad messages and exits per shutdown state",
   expect(code).toBe(0)
   expect((await session([frame(JSON.stringify({ jsonrpc: "2.0", method: "exit" }))])).code).toBe(1)
 })
+
+test("positions follow \\r line endings and stay fast on big files", () => {
+  expect(positionAt("ab\rcd", 3)).toEqual({ line: 1, character: 0 })
+  expect(offsetAt("ab\rcd", { line: 1, character: 1 })).toBe(4)
+  expect(offsetAt("ab\rcd", { line: 0, character: 99 })).toBe(2)
+  const big = "x\n".repeat(200_000)
+  const start = performance.now()
+  for (let i = 0; i < 20_000; i++) positionAt(big, i * 10)
+  expect(performance.now() - start).toBeLessThan(1000)
+  expect(positionAt(big, 399_999)).toEqual({ line: 199_999, character: 1 })
+})
+
+test("unknown functions are warnings and deep nesting still ends in a diagnostic", () => {
+  const ds = diagnostics(doc("file:///a.ds", "$createCanvas[a;1;1] $round[abc]"))
+  expect(ds.map((d) => d.severity)).toEqual([2, 1])
+  const deep = diagnostics(doc("file:///a.ds", "$if[".repeat(20_000)))
+  expect(deep).toHaveLength(1)
+  expect(deep[0]?.severity).toBe(1)
+})
