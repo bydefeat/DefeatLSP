@@ -1,6 +1,18 @@
-# @bydefeat/defeat.lsp
+<p align="center">
+  <img src=".github/icon.svg" alt="DefeatLSP" width="128" height="128">
+</p>
 
-Language server and VSCode extension for DefeatScript.
+<h1 align="center">@bydefeat/defeat.lsp</h1>
+
+<p align="center">
+  Language server and VS Code extension for <a href="https://github.com/bydefeat/DefeatScript">DefeatScript</a>.
+</p>
+
+<p align="center">
+  <a href="https://docs.defeat.vn/defeat-lsp">Documentation</a> ·
+  <a href="https://github.com/bydefeat/DefeatLSP/releases">Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 ## Install
 

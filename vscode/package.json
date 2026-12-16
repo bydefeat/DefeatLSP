@@ -4,6 +4,7 @@
   "description": "%description%",
   "version": "1.0.1",
   "publisher": "bydefeat",
+  "icon": "icon.png",
   "private": true,
   "license": "LGPL-3.0-or-later",
   "repository": "github:bydefeat/DefeatLSP",
