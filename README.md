@@ -9,6 +9,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/bydefeat/DefeatLSP/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/bydefeat/DefeatLSP?style=for-the-badge&labelColor=18181b&color=002afe&logo=github&label=release"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/bydefeat/DefeatLSP?style=for-the-badge&labelColor=18181b&color=71717a"></a>
+  <a href="https://discord.defeat.vn"><img alt="Discord" src="https://img.shields.io/badge/Discord-Join%20us-5865F2?style=for-the-badge&labelColor=18181b&logo=discord&logoColor=white"></a>
+</p>
+
+<p align="center">
   <a href="https://docs.defeat.vn/defeat-lsp">Documentation</a> ·
   <a href="https://github.com/bydefeat/DefeatLSP/releases">Releases</a> ·
   <a href="CHANGELOG.md">Changelog</a>
