@@ -6,6 +6,7 @@ import {
   type Diagnostic,
   type Doc,
   enclosing,
+  encode,
   locate,
   messageOf,
   meta,
@@ -22,7 +23,13 @@ import { eventCompletion, eventDiagnostics, eventHover, syntaxHover, variableDia
 export * from "./base"
 export * from "./features"
 
-function classify(reason: string): { code: string; data?: Record<string, unknown> } {
+export function classify(e: DefeatError): { code: string; data?: Record<string, unknown> } {
+  const found = byMessage(e.reason)
+  const code: unknown = (e as { code?: unknown }).code
+  return typeof code === "string" && code !== found.code ? { code } : found
+}
+
+function byMessage(reason: string): { code: string; data?: Record<string, unknown> } {
   const unknown = /^Unknown function (\$\w+)/.exec(reason)
   if (unknown) return { code: "unknown-function", data: { name: unknown[1] } }
   if (reason.startsWith("Unclosed [")) return { code: "unclosed-bracket" }
@@ -62,7 +69,7 @@ export function diagnostics(d: Doc, allowUnsafe = false, options: DiagnosticOpti
       else errors = [new DefeatError(`Could not check this code: ${messageOf(e)}`)]
     }
     return errors.map((e): Diagnostic => {
-      const { code, data } = classify(e.reason)
+      const { code, data } = classify(e)
       return {
         range: rangeOf(d, r, e.span?.start ?? 0, e.span?.end ?? r.source.length),
         severity: code === "unknown-function" ? 2 : 1,
@@ -94,12 +101,17 @@ export function signature(fn: FunctionDef): { label: string; params: [number, nu
   return { label: `${label}]`, params }
 }
 
-const snippet = (fn: FunctionDef, flags: string) => {
+const snippetText = (s: string) => s.replace(/[\\$}]/g, "\\$&")
+const snippetChoice = (s: string) => s.replace(/[\\,|]/g, "\\$&")
+
+const snippet = (fn: FunctionDef, flags: string, js: (s: string) => string) => {
   const required = (fn.args ?? []).filter((a) => !a.isOptional)
   const body = required.map((a, i) =>
-    a.kind === "enum" ? `\${${i + 1}|${(a.values ?? []).join(",")}|}` : `\${${i + 1}:${a.kind}}`,
+    a.kind === "enum"
+      ? `\${${i + 1}|${(a.values ?? []).map((v) => snippetChoice(js(v))).join(",")}|}`
+      : `\${${i + 1}:${a.kind}}`,
   )
-  return `\\$${flags}${fn.name.slice(1)}${body.length ? `[${body.join(";")}]` : ""}`
+  return `${snippetText(js(`$${flags}${fn.name.slice(1)}`))}${body.length ? `[${body.join(";")}]` : ""}`
 }
 
 export function completion(d: Doc, pos: Position) {
@@ -112,6 +124,7 @@ export function completion(d: Doc, pos: Position) {
   if (w.dollar >= 0) {
     const range = rangeOf(d, r, w.dollar, off)
     const flags = r.source.slice(w.dollar + 1, w.start)
+    const js = (s: string) => encode(d, r, s)
     return [...meta.values()].flatMap(({ fn, module }) => {
       try {
         return [
@@ -122,7 +135,7 @@ export function completion(d: Doc, pos: Position) {
             documentation: fn.description,
             filterText: `$${flags}${fn.name.slice(1)}`,
             insertTextFormat: 2,
-            textEdit: { range, newText: snippet(fn, flags) },
+            textEdit: { range, newText: snippet(fn, flags, js) },
             labelDetails: { description: module },
           },
         ]
@@ -137,7 +150,7 @@ export function completion(d: Doc, pos: Position) {
   const range = rangeOf(d, r, call.argStart, off)
   if (spec.kind === "bool")
     return ["true", "false"].map((v) => ({ label: v, kind: 12, textEdit: { range, newText: v } }))
-  return (spec.values ?? []).map((v) => ({ label: v, kind: 20, textEdit: { range, newText: v } }))
+  return (spec.values ?? []).map((v) => ({ label: v, kind: 20, textEdit: { range, newText: encode(d, r, v) } }))
 }
 
 export function hover(d: Doc, pos: Position) {

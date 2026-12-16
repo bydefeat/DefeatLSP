@@ -104,31 +104,6 @@ function statusBar(client: LanguageClient, store: FunctionStore): Disposable[] {
   return [item, client.onDidChangeState(render), store.onDidChange(render)]
 }
 
-function clientCommands(client: LanguageClient, own: Record<string, (...args: any[]) => unknown>): Disposable[] {
-  const registered = new Map<string, Disposable>()
-  const sync = () => {
-    const starting = client.state === lsp.State.Starting
-    const offered = client.initializeResult?.capabilities.executeCommandProvider?.commands ?? []
-    for (const [id, run] of Object.entries(own)) {
-      const mine = registered.get(id)
-      if ((starting || offered.includes(id)) && mine) {
-        mine.dispose()
-        registered.delete(id)
-      } else if (!starting && !offered.includes(id) && !mine)
-        registered.set(id, vscode.commands.registerCommand(id, run))
-    }
-  }
-  sync()
-  return [
-    client.onDidChangeState(sync),
-    {
-      dispose: () => {
-        for (const d of registered.values()) d.dispose()
-      },
-    },
-  ]
-}
-
 function richPresence(log: (message: string) => void): Disposable[] {
   let rpc: RichPresence | undefined
   let id = ""
@@ -182,30 +157,28 @@ export function registerUi(context: ExtensionContext, client: LanguageClient) {
     ...registerFunctions(context, store),
     ...trackInCode(),
     ...richPresence(log),
-    ...clientCommands(client, {
-      "defeatscript.allowUnsafe": allowUnsafe,
-      "defeatscript.reloadExtensions": async () => {
-        if (!vscode.workspace.isTrusted) {
-          void vscode.window.showWarningMessage(t("Extensions are only loaded once the workspace is trusted."))
-          return
-        }
-        if (!client.isRunning()) {
-          void vscode.window.showWarningMessage(t("The DefeatScript language server is not running."))
-          return
-        }
-        try {
-          await client.sendRequest(lsp.ExecuteCommandRequest.type, {
-            command: "defeatscript.reloadExtensions",
-            arguments: [],
-          })
-          void store.refresh()
-          void vscode.window.showInformationMessage(t("DefeatScript extensions reloaded."))
-        } catch (e) {
-          void vscode.window.showErrorMessage(
-            t("The language server could not reload extensions: {0}", e instanceof Error ? e.message : String(e)),
-          )
-        }
-      },
+    vscode.commands.registerCommand("defeatscript.allowUnsafe", allowUnsafe),
+    vscode.commands.registerCommand("defeatscript.reloadExtensions", async () => {
+      if (!vscode.workspace.isTrusted) {
+        void vscode.window.showWarningMessage(t("Extensions are only loaded once the workspace is trusted."))
+        return
+      }
+      if (!client.isRunning()) {
+        void vscode.window.showWarningMessage(t("The DefeatScript language server is not running."))
+        return
+      }
+      try {
+        await client.sendRequest(lsp.ExecuteCommandRequest.type, {
+          command: "defeatscript.reloadExtensions",
+          arguments: [],
+        })
+        void store.refresh()
+        void vscode.window.showInformationMessage(t("DefeatScript extensions reloaded."))
+      } catch (e) {
+        void vscode.window.showErrorMessage(
+          t("The language server could not reload extensions: {0}", e instanceof Error ? e.message : String(e)),
+        )
+      }
     }),
     vscode.commands.registerCommand("defeatscript.restartServer", async () => {
       try {

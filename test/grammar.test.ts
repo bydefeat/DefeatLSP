@@ -56,3 +56,25 @@ test("an unclosed $c[ or [ in a code string ends at the string's closing quote",
       rest.map((x) => `source.defeatscript${x}`),
     )
 })
+
+test("the call pattern takes the flags in the parser's order, $! then $#", () => {
+  const call = new RegExp(`^(?:${(base.repository.call as { match: string }).match})$`)
+  for (const name of ["$a", "$!a", "$#a", "$!#a"]) expect([name, call.test(name)]).toEqual([name, true])
+  for (const name of ["$#!a", "$!!a", "$##a"]) expect([name, call.test(name)]).toEqual([name, false])
+})
+
+const manifest = JSON.parse(readFileSync(new URL("../vscode/package.json", import.meta.url), "utf8"))
+
+test("the extension activates for DefeatScript workspaces and JS/TS files, which the server filters", () => {
+  const events: string[] = manifest.activationEvents
+  expect(events).toContain("onLanguage:typescript")
+  expect(events).toContain("onLanguage:javascript")
+  expect(events).toContain("workspaceContains:**/*.ds")
+  expect(events).toContain("workspaceContains:node_modules/@bydefeat/defeatscript/package.json")
+  const defaults = manifest.contributes.configurationDefaults
+  expect(Object.keys(defaults).filter((k) => k.includes("script]"))).toEqual([
+    "[typescript][javascript][typescriptreact][javascriptreact]",
+    "[defeatscript]",
+  ])
+  expect(manifest.contributes.configuration.properties["defeatscript.commandFolders"].default).toEqual(["commands"])
+})

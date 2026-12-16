@@ -32,7 +32,7 @@ const builtin = (name: string, set: ReadonlySet<string>) => set.has(name) && met
 const VAR_SET = new Set(["$let"])
 const VAR_UPDATE = new Set(["$letSum", "$letSub", "$letMulti", "$letDivide"])
 const VAR_READ = new Set(["$get", "$has", "$delete", "$env"])
-const VAR_NEEDS = new Set(["$get", "$env"])
+const VAR_NEEDS = new Set(["$get"])
 const VARS = new Set([...VAR_SET, ...VAR_UPDATE, ...VAR_READ])
 const IMPLICIT = new Set(["result", "cooldown"])
 const LOCAL_DEF = new Set(["$fn", "$localFunction"])
@@ -73,44 +73,50 @@ interface VarInfo {
   mentions: Set<string>
   dynamicRead: boolean
   dynamicSet: boolean
-  incomplete: boolean
+  hosted: Span[]
 }
 
-function variables(d: Doc): VarInfo {
-  const info: VarInfo = { uses: [], mentions: new Set(), dynamicRead: false, dynamicSet: false, incomplete: false }
-  for (const r of regions(d)) {
-    const ast = astOf(r.source)
-    if (!ast) {
-      info.incomplete = true
-      continue
-    }
-    walk(ast, (call) => {
-      const def = defOf(call.name)
-      if (def?.ignoreArgs) return false
-      const args = call.args ?? []
-      const isVar = builtin(call.name, VARS)
-      if (isVar && args.length) {
-        const l = layout(call)
-        const found = nameArg(r.source, call, l)
-        const role = VAR_SET.has(call.name) ? "set" : VAR_UPDATE.has(call.name) ? "update" : "read"
-        if (found) info.uses.push({ r, call, ...found, role })
-        else if (role === "read") info.dynamicRead = true
-        else info.dynamicSet = info.dynamicRead = true
-      }
-      args.forEach((parts, i) => {
-        if (isVar && i === 0) return
-        const text = staticText(parts)?.trim()
-        if (text) info.mentions.add(text)
+const LAZY_KINDS = new Set(["lazy", "lazyExpr"])
+
+function variables(r: Region): VarInfo | undefined {
+  const ast = astOf(r.source)
+  if (!ast) return undefined
+  const info: VarInfo = { uses: [], mentions: new Set(), dynamicRead: false, dynamicSet: false, hosted: [] }
+  walk(ast, (call) => {
+    const def = defOf(call.name)
+    if (def?.ignoreArgs) return false
+    const args = call.args ?? []
+    if (def && !meta.get(call.name)?.builtin) {
+      const l = layout(call)
+      args.forEach((_, i) => {
+        const span = l.args[i]
+        if (span && LAZY_KINDS.has(argAt(def, i)?.kind ?? "")) info.hosted.push(span)
       })
-      return true
+    }
+    const isVar = builtin(call.name, VARS)
+    if (isVar && args.length) {
+      const l = layout(call)
+      const found = nameArg(r.source, call, l)
+      const role = VAR_SET.has(call.name) ? "set" : VAR_UPDATE.has(call.name) ? "update" : "read"
+      if (found) info.uses.push({ r, call, ...found, role })
+      else if (role === "read") info.dynamicRead = true
+      else info.dynamicSet = info.dynamicRead = true
+    }
+    args.forEach((parts, i) => {
+      if (isVar && i === 0) return
+      const text = staticText(parts)?.trim()
+      if (text) info.mentions.add(text)
     })
-  }
+    return true
+  })
   return info
 }
 
-export function variableDiagnostics(d: Doc): Diagnostic[] {
-  const info = variables(d)
-  if (info.incomplete) return []
+export const variableDiagnostics = (d: Doc): Diagnostic[] => regions(d).flatMap((r) => regionVariables(d, r))
+
+function regionVariables(d: Doc, r: Region): Diagnostic[] {
+  const info = variables(r)
+  if (!info) return []
   const out: Diagnostic[] = []
   const written = new Set(info.uses.filter((u) => u.role !== "read").map((u) => u.name))
   const read = new Set(info.uses.filter((u) => u.role !== "set").map((u) => u.name))
@@ -130,7 +136,8 @@ export function variableDiagnostics(d: Doc): Diagnostic[] {
       !info.dynamicSet &&
       !written.has(u.name) &&
       !info.mentions.has(u.name) &&
-      !IMPLICIT.has(u.name)
+      !IMPLICIT.has(u.name) &&
+      !info.hosted.some((s) => s.start <= u.span.start && u.span.end <= s.end)
     )
       out.push({
         range: rangeOf(d, u.r, u.span.start, u.span.end),

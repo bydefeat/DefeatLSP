@@ -2,7 +2,7 @@
   "name": "defeatscript",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "bydefeat",
   "icon": "icon.png",
   "private": true,
@@ -27,6 +27,8 @@
   },
   "activationEvents": [
     "onLanguage:defeatscript",
+    "workspaceContains:**/*.ds",
+    "workspaceContains:node_modules/@bydefeat/defeatscript/package.json",
     "onLanguage:typescript",
     "onLanguage:javascript",
     "onLanguage:typescriptreact",
@@ -71,28 +73,7 @@
       }
     ],
     "configurationDefaults": {
-      "[typescript]": {
-        "editor.quickSuggestions": {
-          "other": "on",
-          "comments": "off",
-          "strings": "on"
-        }
-      },
-      "[javascript]": {
-        "editor.quickSuggestions": {
-          "other": "on",
-          "comments": "off",
-          "strings": "on"
-        }
-      },
-      "[typescriptreact]": {
-        "editor.quickSuggestions": {
-          "other": "on",
-          "comments": "off",
-          "strings": "on"
-        }
-      },
-      "[javascriptreact]": {
+      "[typescript][javascript][typescriptreact][javascriptreact]": {
         "editor.quickSuggestions": {
           "other": "on",
           "comments": "off",
@@ -324,6 +305,16 @@
           },
           "default": [],
           "description": "%config.extensions%"
+        },
+        "defeatscript.commandFolders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "commands"
+          ],
+          "description": "%config.commandFolders%"
         },
         "defeatscript.features.diagnostics": {
           "type": "boolean",

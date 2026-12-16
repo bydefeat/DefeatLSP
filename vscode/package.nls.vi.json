@@ -18,6 +18,7 @@
   "view.functions": "Hàm",
   "config.allowUnsafe": "Không báo lỗi với các hàm không an toàn (giống allowUnsafe của DefeatClient).",
   "config.extensions": "Các gói hoặc tệp có hàm DefeatScript được kiểm tra và gợi ý như hàm có sẵn, ví dụ \"@bydefeat/defeat.db\", \"@bydefeat/defeat.canvas\" hoặc \"./src/functions.js\". Được tìm từ thư mục làm việc. Tải một tiện ích sẽ chạy mã của nó, nên không tiện ích nào được tải trong không gian làm việc chưa tin cậy (kể cả giá trị của người dùng) cho đến khi được tin cậy. Mục mới được tải khi cài đặt thay đổi; xóa một mục cần khởi động lại máy chủ.",
+  "config.commandFolders": "Các thư mục (tính từ thư mục làm việc) chứa tệp JS/TS là lệnh DefeatScript. Ở nơi khác, chỉ những tệp JS/TS import @bydefeat/defeatscript (hoặc một module cục bộ có import nó) mới được kiểm tra.",
   "config.features.diagnostics": "Báo lỗi và cảnh báo trong mã DefeatScript.",
   "config.features.completion": "Gợi ý $hàm và giá trị enum.",
   "config.features.hover": "Hiện tài liệu của hàm khi di chuột.",

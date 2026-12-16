@@ -23,7 +23,7 @@ import {
   tokenModifiers,
   tokenTypes,
 } from "./server"
-import { SOURCE_GLOB, scanned, workspaceFiles } from "./workspace"
+import { defeatFile, forgetImports, inside, SOURCE_GLOB, scanned, workspaceFiles } from "./workspace"
 
 interface Message {
   id?: number | string
@@ -46,6 +46,7 @@ const DEFAULT_FEATURES = {
 type Features = typeof DEFAULT_FEATURES
 
 const RELOAD = "defeatscript.reloadExtensions"
+const COMMAND_FOLDERS = ["commands"]
 
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
@@ -54,6 +55,7 @@ let trusted = true
 let shutdown = false
 let root = process.cwd()
 let folders: string[] = []
+let commandFolders = COMMAND_FOLDERS
 const requested = new Set<string>()
 let listed: string[] = []
 let canWatch = false
@@ -70,8 +72,15 @@ const log = (type: 1 | 2 | 3, message: string) => send({ method: "window/logMess
 
 const check = (d: Doc) => (features.diagnostics ? diagnostics(d, allowUnsafe, { variables: features.variables }) : [])
 
+const active = (d: Doc) => !d.script || defeatFile(pathOf(d.uri), d.text, folders, commandFolders)
+
+const live = (uri: unknown) => {
+  const d = typeof uri === "string" ? docs.get(uri) : undefined
+  return d && !active(d) ? { ...d, text: "" } : d
+}
+
 const publish = (uri: string) => {
-  const d = docs.get(uri)
+  const d = live(uri)
   let list: unknown[] = []
   try {
     list = d ? check(d) : []
@@ -98,7 +107,7 @@ const checkFile = (path: string, text: string) => {
   const d = doc(uri, text)
   let list: unknown[] = []
   try {
-    if ((!d.script || text.includes("code")) && regions(d).length) list = check(d)
+    if ((!d.script || text.includes("code")) && active(d) && regions(d).length) list = check(d)
   } catch (e) {
     log(1, `DefeatScript: could not check ${path}: ${e}`)
   }
@@ -119,7 +128,8 @@ async function scanWorkspace() {
   const scan = ++scans
   if (!features.workspaceDiagnostics) return clearDisk()
   watch()
-  for await (const f of workspaceFiles(folders)) {
+  const onLimit = () => log(2, "DefeatScript: workspace diagnostics stopped at 2000 files; the rest are not checked")
+  for await (const f of workspaceFiles(folders, { onLimit })) {
     if (scan !== scans || !features.workspaceDiagnostics) return
     if (!isOpen(f.path)) checkFile(f.path, f.text)
     await tick()
@@ -127,7 +137,7 @@ async function scanWorkspace() {
 }
 
 async function recheck(path: string) {
-  const folder = folders.find((f) => path.startsWith(f))
+  const folder = folders.find((f) => inside(f, path))
   if (!features.workspaceDiagnostics || !folder || isOpen(path) || !scanned(path, folder)) return
   const size = (await stat(path).catch(() => undefined))?.size
   const text =
@@ -176,6 +186,15 @@ const featuresOf = (value: unknown): Features => {
 
 let refused = false
 
+const roots = () => (folders.length ? folders : [root])
+
+const useCommandFolders = (value: unknown) => {
+  const next = Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : COMMAND_FOLDERS
+  const changed = next.join("\0") !== commandFolders.join("\0")
+  commandFolders = next
+  return changed
+}
+
 const useExtensions = (extensions: unknown) => {
   if (!Array.isArray(extensions)) return
   if (!trusted) {
@@ -189,7 +208,7 @@ const useExtensions = (extensions: unknown) => {
   const fresh = listed.filter((x) => !requested.has(x))
   if (!fresh.length) return
   for (const x of fresh) requested.add(x)
-  loadExtensions(fresh, root)
+  loadExtensions(fresh, roots())
     .then(({ loaded, failed }) => {
       for (const f of failed) {
         if (!loaded.includes(f.specifier)) requested.delete(f.specifier)
@@ -211,7 +230,7 @@ async function reloadExtensions() {
   resetFunctions()
   requested.clear()
   for (const x of listed) requested.add(x)
-  const result = await loadExtensions(listed, root, { fresh: true })
+  const result = await loadExtensions(listed, roots(), { fresh: true })
   for (const f of result.failed) {
     if (!result.loaded.includes(f.specifier)) requested.delete(f.specifier)
     log(2, `DefeatScript: could not load extension ${f.specifier}: ${f.error}`)
@@ -231,12 +250,12 @@ const pathOf = (uri: unknown): string | undefined => {
 }
 
 const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
-  const d = docs.get(p.textDocument.uri)
+  const d = live(p.textDocument.uri)
   return d ? fn(d, p.position) : null
 }
 
 const withDoc = (p: any, fn: (d: Doc) => unknown) => {
-  const d = docs.get(p?.textDocument?.uri)
+  const d = live(p?.textDocument?.uri)
   return d ? fn(d) : null
 }
 
@@ -247,12 +266,13 @@ const requests: Record<string, (p: any) => unknown> = {
     trusted = options?.trusted !== false
     features = featuresOf(options?.features)
     const uri: string | undefined = p?.workspaceFolders?.[0]?.uri ?? p?.rootUri ?? undefined
-    root = uri?.startsWith("file:") ? fileURLToPath(uri) : (p?.rootPath ?? process.cwd())
+    root = pathOf(uri) ?? p?.rootPath ?? process.cwd()
     const all: unknown[] = Array.isArray(p?.workspaceFolders) ? p.workspaceFolders.map((f: any) => f?.uri) : [uri]
     folders = all.map(pathOf).filter((x): x is string => x !== undefined)
     if (!folders.length && typeof p?.rootPath === "string") folders = [p.rootPath]
     canWatch = p?.capabilities?.workspace?.didChangeWatchedFiles?.dynamicRegistration === true
     defaultRename = p?.capabilities?.textDocument?.rename?.prepareSupportDefaultBehavior === 1
+    useCommandFolders(options?.commandFolders)
     useExtensions(options?.extensions)
     return {
       capabilities: {
@@ -267,7 +287,6 @@ const requests: Record<string, (p: any) => unknown> = {
         colorProvider: true,
         documentSymbolProvider: true,
         renameProvider: { prepareProvider: true },
-        executeCommandProvider: { commands: [RELOAD] },
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
       },
       serverInfo: { name: "defeatscript-lsp" },
@@ -314,7 +333,8 @@ const notifications: Record<string, (p: any) => void> = {
     if (typeof settings.allowUnsafe === "boolean") allowUnsafe = settings.allowUnsafe
     features = featuresOf(settings.features)
     const changed = (k: keyof Features) => before.features[k] !== features[k]
-    if (before.allowUnsafe !== allowUnsafe || changed("diagnostics") || changed("variables")) {
+    const moved = useCommandFolders(settings.commandFolders)
+    if (before.allowUnsafe !== allowUnsafe || moved || changed("diagnostics") || changed("variables")) {
       for (const uri of docs.keys()) publish(uri)
       if (features.workspaceDiagnostics && !changed("workspaceDiagnostics")) void scanWorkspace()
     }
@@ -331,6 +351,7 @@ const notifications: Record<string, (p: any) => void> = {
     }
   },
   "workspace/didChangeWatchedFiles": (p) => {
+    forgetImports()
     for (const change of p?.changes ?? []) {
       const path = pathOf(change?.uri)
       if (!path) continue

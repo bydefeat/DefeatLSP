@@ -1,9 +1,11 @@
 import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, relative, sep } from "node:path"
 import { pathToFileURL } from "node:url"
+import { DefeatError } from "@bydefeat/defeatscript"
 import {
+  classify,
   codeActions,
   colorPresentations,
   completion,
@@ -23,10 +25,12 @@ import {
   rename,
   resetFunctions,
   semanticTokens,
+  signatureHelp,
   tokenModifiers,
   tokenTypes,
+  useFunctions,
 } from "../src/server"
-import { scanned, workspaceFiles } from "../src/workspace"
+import { defeatFile, scanned, workspaceFiles } from "../src/workspace"
 
 const ds = (text: string) => doc("file:///f.ds", text)
 const pos = (text: string, needle: string, delta = 0) => positionAt(text, text.indexOf(needle) + delta)
@@ -66,6 +70,80 @@ test("every diagnostic has a stable code", () => {
   const e = diagnostics(ds("$logger[Debugg;x]"))[0]
   expect(e?.data).toEqual({ name: "$logger", index: 0, values: expect.arrayContaining(["Debug", "Info"]) })
   expect(diagnostics(ds("$round[1;2;3]"))[0]?.data).toEqual({ name: "$round", max: 2 })
+})
+
+test("an error's own code wins over its wording", () => {
+  const coded = (message: string, code?: unknown) => Object.assign(new DefeatError(message), { code })
+  expect(classify(coded("a reworded message", "unclosed-bracket"))).toEqual({ code: "unclosed-bracket" })
+  expect(classify(coded("Unknown function $x", "unknown-function"))).toEqual({
+    code: "unknown-function",
+    data: { name: "$x" },
+  })
+  expect(classify(coded("Unknown function $x", 7))).toEqual({ code: "unknown-function", data: { name: "$x" } })
+  expect(classify(coded("a reworded message"))).toEqual({ code: "syntax" })
+})
+
+test("completion writes quotes, backslashes and snippet characters so the string still holds the value", () => {
+  useFunctions({
+    name: "quoting",
+    functions: [
+      {
+        name: "$lspQuote",
+        run: () => 1,
+        args: [{ kind: "enum", values: ['a"b', "c\\d", "e,f|g}h"] }],
+      } as never,
+    ],
+  })
+  const text = 'x = { code: "$lspQ" }'
+  const d = doc("file:///q.ts", text)
+  const item = completion(d, pos(text, "lspQ", 4)).find((i: any) => i.label === "$lspQuote") as any
+  expect(item.textEdit.newText).toBe('\\$lspQuote[${1|a\\\\"b,c\\\\\\\\d,e\\,f\\|g}h|}]')
+  const inArg = 'x = { code: "$lspQuote[" }'
+  const values = completion(doc("file:///q.ts", inArg), pos(inArg, "[", 1)).map((i: any) => i.textEdit.newText)
+  expect(values).toEqual(['a\\"b', "c\\\\d", "e,f|g}h"])
+  expect(completion(ds("$lspQuote["), { line: 0, character: 10 }).map((i: any) => i.textEdit.newText)).toEqual([
+    'a"b',
+    "c\\d",
+    "e,f|g}h",
+  ])
+})
+
+test("variables a host or an extension provides are not reported as never set", () => {
+  useFunctions({ name: "hosting", functions: [{ name: "$lspHost", run: () => 1, args: [{ kind: "lazy" }] } as never] })
+  const quiet = (text: string) => codes(diagnostics(ds(text))).filter((c) => c.endsWith("variable"))
+  expect(quiet("$env[user;name]")).toEqual([])
+  expect(quiet("$lspHost[$get[row]]")).toEqual([])
+  expect(quiet("$lspHost[x]$get[row]")).toEqual(["undefined-variable"])
+  expect(quiet("$if[true;$get[row]]")).toEqual(["undefined-variable"])
+})
+
+test("a call's flags come in parser order: $!# names a call, $#! does not", () => {
+  const help = (text: string) => signatureHelp(ds(text), { line: 0, character: text.length })
+  expect(help("$!#round[")?.signatures[0]?.label).toBe("$round[number;number?]")
+  expect(help("$#!round[")).toBeNull()
+})
+
+test("only JS/TS files that use DefeatScript count: an import, a local re-export or a commands folder", () => {
+  const dir = tempDir("lsp-uses-")
+  mkdirSync(join(dir, "lib"))
+  writeFileSync(join(dir, "lib", "index.ts"), 'export { DefeatClient } from "@bydefeat/defeatscript"\n')
+  writeFileSync(join(dir, "plain.ts"), "export const x = 1\n")
+  const file = join(dir, "src", "a.ts")
+  const uses = (text: string, path: string | undefined = file, folders = [dir]) =>
+    defeatFile(path, text, folders, ["commands"])
+  expect(uses('import { DefeatClient } from "@bydefeat/defeatscript"')).toBe(true)
+  expect(uses('import type { Command } from "@bydefeat/defeatscript/core"')).toBe(true)
+  expect(uses('const { run } = require("@bydefeat/defeatscript")')).toBe(true)
+  expect(uses('const ds = await import("@bydefeat/defeatscript")', undefined)).toBe(true)
+  expect(uses('import { x } from "@bydefeat/defeatscript-like"')).toBe(false)
+  expect(uses('import { DefeatClient } from "../lib"')).toBe(true)
+  expect(uses('import { DefeatClient } from "../lib/index.js"')).toBe(true)
+  expect(uses('import { x } from "../plain.js"')).toBe(false)
+  expect(uses('export default { type: "validation", code: "E1" }')).toBe(false)
+  expect(uses("export default {}", join(dir, "commands", "ping.ts"))).toBe(true)
+  expect(uses("export default {}", join(dir, "commands", "sub", "ping.ts"))).toBe(true)
+  expect(uses("export default {}", join(`${dir}x`, "commands", "ping.ts"))).toBe(false)
+  expect(uses("export default {}", join(dir, "commandsx", "ping.ts"))).toBe(false)
 })
 
 test("unknown function: did you mean, up to three, best first", () => {
@@ -180,7 +258,7 @@ test("variable checks stay quiet when they cannot be sure", () => {
   expect(quiet("$c[$get[nothing]]")).toEqual([])
   expect(quiet("$letSum[n;1]$get[n]")).toEqual([])
   const ts = doc("file:///v.ts", 'const a = [{ code: "$let[shared;1]" }, { code: "$get[shared]" }]')
-  expect(codes(diagnostics(ts))).toEqual([])
+  expect(codes(diagnostics(ts))).toEqual(["unused-variable", "undefined-variable"])
   expect(diagnostics(ds("$let[a;1]"), false, { variables: false })).toEqual([])
 })
 
@@ -429,11 +507,15 @@ test("workspaceFiles reads source files, skipping dependencies, output, hidden f
     writeFileSync(join(dir, f), "x")
   writeFileSync(join(dir, "src/big.js"), "x".repeat(2000))
   const found: string[] = []
-  for await (const f of workspaceFiles([dir], { maxBytes: 1000 })) found.push(f.path.slice(dir.length + 1))
+  for await (const f of workspaceFiles([dir], { maxBytes: 1000 }))
+    found.push(relative(dir, f.path).split(sep).join("/"))
   expect(found.sort()).toEqual(["a.ds", "src/b.ts", "src/c.jsx"])
   const capped: string[] = []
-  for await (const f of workspaceFiles([dir], { maxFiles: 2 })) capped.push(f.path)
-  expect(capped).toHaveLength(2)
+  let limited = 0
+  for await (const f of workspaceFiles([dir], { maxFiles: 2, onLimit: () => limited++ })) capped.push(f.path)
+  expect([capped.length, limited]).toEqual([2, 1])
+  for await (const _ of workspaceFiles([dir], { maxBytes: 1000, maxFiles: 3, onLimit: () => limited++ }));
+  expect(limited).toBe(1)
   expect(scanned(join(dir, "src/b.ts"), dir)).toBe(true)
   expect(scanned(join(dir, "node_modules/x/f.js"), dir)).toBe(false)
   expect(scanned(join(dir, "src/d.d.ts"), dir)).toBe(false)
@@ -521,7 +603,7 @@ test("the server advertises the new capabilities and answers their requests", as
   expect(caps.colorProvider).toBe(true)
   expect(caps.documentSymbolProvider).toBe(true)
   expect(caps.renameProvider).toEqual({ prepareProvider: true })
-  expect(caps.executeCommandProvider).toEqual({ commands: ["defeatscript.reloadExtensions"] })
+  expect(caps.executeCommandProvider).toBeUndefined()
   expect(result(messages, 2)).toEqual([{ startLine: 1, endLine: 3 }])
   expect(result(messages, 3).data.length).toBeGreaterThan(0)
   expect(result(messages, 4)).toHaveLength(1)
@@ -550,7 +632,7 @@ test("semantic tokens are left to TypeScript in TS/JS files", async () => {
   const messages = await session([
     rpc({ id: 1, method: "initialize", params: {} }),
     reply(1),
-    open(uri, 'x = { code: "$round[1]" }', "typescript"),
+    open(uri, 'import "@bydefeat/defeatscript"; x = { code: "$round[1]" }', "typescript"),
     rpc({ id: 2, method: "textDocument/semanticTokens/full", params: { textDocument: { uri } } }),
     rpc({ id: 3, method: "textDocument/documentColor", params: { textDocument: { uri } } }),
     reply(3),
@@ -614,12 +696,25 @@ test("feature toggles turn features off, and a missing features object means the
 test("workspace diagnostics: closed files are checked from disk, updated and cleared on watched-file events", async () => {
   const dir = tempDir("lsp-ws-")
   mkdirSync(join(dir, "src"))
+  mkdirSync(join(dir, "commands"))
   mkdirSync(join(dir, "node_modules"))
-  writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$sendd[1]" }\n')
+  const sibling = `${dir}2`
+  mkdirSync(sibling)
+  dirs.push(sibling)
+  writeFileSync(join(dir, "commands", "cmd.ts"), 'export default { code: "$sendd[1]" }\n')
   writeFileSync(join(dir, "src", "plain.ts"), "export const x = 1\n")
+  writeFileSync(join(dir, "src", "other.ts"), 'export const v = { type: "validation", code: "$sendd" }\n')
+  writeFileSync(join(dir, "src", "ds.ts"), 'export * from "@bydefeat/defeatscript"\n')
+  writeFileSync(
+    join(dir, "src", "bot.ts"),
+    'import { DefeatClient } from "./ds.js"\nexport default { code: "$sendd" }\n',
+  )
   writeFileSync(join(dir, "node_modules", "dep.ds"), "$sendd")
   writeFileSync(join(dir, "ok.ds"), "$round[1]")
-  const cmd = pathToFileURL(join(dir, "src", "cmd.ts")).href
+  writeFileSync(join(sibling, "out.ds"), "$sendd")
+  const cmd = pathToFileURL(join(dir, "commands", "cmd.ts")).href
+  const bot = pathToFileURL(join(dir, "src", "bot.ts")).href
+  const out = pathToFileURL(join(sibling, "out.ds")).href
   const has = (uri: string, n: number) => ({
     until: (m: any) => published([m], uri).some((x) => x.params.diagnostics.length === n),
   })
@@ -636,14 +731,16 @@ test("workspace diagnostics: closed files are checked from disk, updated and cle
     reply(1),
     rpc({ method: "initialized", params: {} }),
     has(cmd, 1),
+    has(bot, 1),
     { until: (m) => m.method === "client/registerCapability" },
     () => {
-      writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$send[1]" }\n')
+      writeFileSync(join(dir, "commands", "cmd.ts"), 'export default { code: "$send[1]" }\n')
       return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })
     },
     has(cmd, 0),
+    rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: out, type: 2 }] } }),
     () => {
-      writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$sendd[2]" }\n')
+      writeFileSync(join(dir, "commands", "cmd.ts"), 'export default { code: "$sendd[2]" }\n')
       return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })
     },
     has(cmd, 1),
@@ -652,7 +749,7 @@ test("workspace diagnostics: closed files are checked from disk, updated and cle
     ...end,
   ])
   const uris = new Set(messages.filter((m) => m.method === "textDocument/publishDiagnostics").map((m) => m.params.uri))
-  expect([...uris]).toEqual([cmd])
+  expect([...uris].sort()).toEqual([bot, cmd].sort())
   const watch = messages.find((m) => m.method === "client/registerCapability")
   expect(watch.params.registrations[0].method).toBe("workspace/didChangeWatchedFiles")
 })
@@ -684,4 +781,64 @@ test("workspace/executeCommand reloads extensions from disk", async () => {
   const last = published(messages, uri).at(-1).params.diagnostics
   expect(last.map((x: any) => x.message)).toEqual([expect.stringContaining("$lspCmdOld")])
   expect(messages.find((m) => m.id === 3)?.error).toBeDefined()
+})
+
+test("an open JS/TS file that does not use DefeatScript gets no diagnostics, hover or outline", async () => {
+  const plain = "file:///plain.ts"
+  const uses = "file:///uses.ts"
+  const body = 'export default { type: "validation", code: "$sendd" }'
+  const messages = await session([
+    rpc({ id: 1, method: "initialize", params: {} }),
+    reply(1),
+    open(plain, body, "typescript"),
+    open(uses, `import "@bydefeat/defeatscript"\n${body}`, "typescript"),
+    rpc({ id: 2, method: "textDocument/documentSymbol", params: { textDocument: { uri: plain } } }),
+    rpc({
+      id: 3,
+      method: "textDocument/hover",
+      params: { textDocument: { uri: plain }, position: { line: 0, character: 25 } },
+    }),
+    rpc({ id: 4, method: "textDocument/documentSymbol", params: { textDocument: { uri: uses } } }),
+    { until: (m) => published([m], uses).length > 0 },
+    reply(4),
+    ...end,
+  ])
+  expect(published(messages, plain).map((m) => m.params.diagnostics)).toEqual([[]])
+  expect(codes(published(messages, uses).at(-1).params.diagnostics).sort()).toEqual([
+    "unknown-event",
+    "unknown-function",
+  ])
+  expect(result(messages, 2)).toEqual([])
+  expect(result(messages, 3)).toBeNull()
+  expect(result(messages, 4)).toHaveLength(1)
+})
+
+test("extensions resolve from every workspace folder, and a bad root URI does not break initialize", async () => {
+  const first = tempDir("lsp-root-a-")
+  const second = tempDir("lsp-root-b-")
+  writeFileSync(join(second, "ext.mjs"), 'export default [{ name: "$lspSecondRoot", run: () => 1 }]\n')
+  const uri = "file:///m.ds"
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: {
+        workspaceFolders: [
+          { uri: pathToFileURL(first).href, name: "a" },
+          { uri: pathToFileURL(second).href, name: "b" },
+        ],
+        initializationOptions: { extensions: ["./ext.mjs"] },
+      },
+    }),
+    reply(1),
+    open(uri, "$lspSecondRoot"),
+    { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 0) },
+    rpc({ id: 2, method: "initialize", params: { rootUri: "file:///a%2Fb" } }),
+    reply(2),
+    ...end,
+  ])
+  expect(messages.some((m) => m.method === "window/logMessage" && m.params.message.includes("could not load"))).toBe(
+    false,
+  )
+  expect(result(messages, 2)?.capabilities).toBeDefined()
 })

@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
-import { basename, extname, join, sep } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 export const SOURCE_EXTENSIONS = new Set([".ds", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", ".cts"])
 export const SOURCE_GLOB = "**/*.{ds,ts,js,mjs,cjs,tsx,jsx,mts,cts}"
@@ -8,18 +9,73 @@ const SKIPPED = new Set(["node_modules", "dist", "out", "build", "coverage"])
 export interface ScanLimits {
   maxFiles?: number
   maxBytes?: number
+  onLimit?: () => void
 }
 
 export const skippedFolder = (name: string) => SKIPPED.has(name) || name.startsWith(".")
 
+export function inside(dir: string, path: string): boolean {
+  const rel = relative(dir, path)
+  return !!rel && !isAbsolute(rel) && rel.split(sep)[0] !== ".."
+}
+
 export function scanned(path: string, root?: string): boolean {
   const ext = extname(path)
   if (!SOURCE_EXTENSIONS.has(ext) || /\.d\.[cm]?ts$/.test(path)) return false
-  const rel = root && path.startsWith(root) ? path.slice(root.length) : path
+  const rel = root && inside(root, path) ? relative(root, path) : path
   return !rel
     .split(sep)
     .slice(0, -1)
     .some((part) => part && skippedFolder(part))
+}
+
+const PACKAGE = /^@bydefeat\/defeatscript(?:\/|$)/
+const IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\r\n]+)["']/g
+const MODULE_EXTENSIONS = [".ts", ".js", ".mts", ".mjs", ".cts", ".cjs", ".tsx", ".jsx"]
+const reexports = new Map<string, boolean>()
+
+const importsOf = (text: string) => Array.from(text.matchAll(IMPORT), (m) => m[1] as string)
+
+const read = (path: string) => {
+  try {
+    return readFileSync(path, "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+function reexporter(base: string): boolean {
+  let hit = reexports.get(base)
+  if (hit !== undefined) return hit
+  const stem = base.replace(/\.[cm]?[jt]sx?$/, "")
+  const candidates = [
+    base,
+    ...MODULE_EXTENSIONS.map((e) => stem + e),
+    ...MODULE_EXTENSIONS.map((e) => join(base, `index${e}`)),
+  ]
+  hit = false
+  for (const c of candidates) {
+    const text = read(c)
+    if (text === undefined) continue
+    hit = importsOf(text).some((s) => PACKAGE.test(s))
+    break
+  }
+  reexports.set(base, hit)
+  return hit
+}
+
+export const forgetImports = () => reexports.clear()
+
+export function defeatFile(
+  path: string | undefined,
+  text: string,
+  folders: readonly string[],
+  commandFolders: readonly string[],
+): boolean {
+  if (path && folders.some((f) => commandFolders.some((c) => inside(resolve(f, c), path)))) return true
+  const specifiers = importsOf(text)
+  if (specifiers.some((s) => PACKAGE.test(s))) return true
+  return !!path && specifiers.some((s) => s.startsWith(".") && reexporter(resolve(dirname(path), s)))
 }
 
 export async function* workspaceFiles(
@@ -45,8 +101,8 @@ export async function* workspaceFiles(
       if (size === undefined || size > maxBytes) continue
       const text = await readFile(path, "utf8").catch(() => undefined)
       if (text === undefined) continue
+      if (count++ >= maxFiles) return limits.onLimit?.()
       yield { path, text }
-      if (++count >= maxFiles) return
     }
   }
 }

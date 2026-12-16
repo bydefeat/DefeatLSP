@@ -12,6 +12,7 @@ export function settings() {
   return {
     allowUnsafe: config.get<unknown>("allowUnsafe") === true,
     extensions: workspace.isTrusted && Array.isArray(extensions) ? extensions : [],
+    commandFolders: config.get<unknown>("commandFolders"),
     features: features((key) => config.get<unknown>(key)),
   }
 }

@@ -247,30 +247,47 @@ async function resolveImport(specifier: string, root: string): Promise<string> {
   }
 }
 
+async function locateExtension(specifier: string, root: string): Promise<string> {
+  const { createRequire } = await import("node:module")
+  const { isAbsolute, resolve } = await import("node:path")
+  const { stat } = await import("node:fs/promises")
+  if (specifier.startsWith(".") || isAbsolute(specifier)) {
+    const path = resolve(root, specifier)
+    const found = await stat(path).catch(() => undefined)
+    if (!found) throw new Error(`Cannot find ${path}`)
+    return found.isDirectory() ? entryOf(path, ".") : path
+  }
+  try {
+    return createRequire(resolve(root, "package.json")).resolve(specifier)
+  } catch {
+    return resolveImport(specifier, root)
+  }
+}
+
 export async function loadExtensions(
   specifiers: string[],
-  root: string,
+  roots: string | readonly string[],
   options: { fresh?: boolean } = {},
 ): Promise<{ loaded: string[]; failed: { specifier: string; error: string }[] }> {
   const { createRequire } = await import("node:module")
-  const { isAbsolute, resolve } = await import("node:path")
   const { pathToFileURL } = await import("node:url")
-  const { stat } = await import("node:fs/promises")
-  const require = createRequire(resolve(root, "package.json"))
+  const list = typeof roots === "string" ? [roots] : roots
+  const require = createRequire(import.meta.url)
   const loaded: string[] = []
   const failed: { specifier: string; error: string }[] = []
   for (const specifier of specifiers) {
     try {
-      let path: string
-      if (specifier.startsWith(".") || isAbsolute(specifier)) {
-        path = resolve(root, specifier)
-        if ((await stat(path).catch(() => undefined))?.isDirectory()) path = await entryOf(path, ".")
-      } else
+      let path: string | undefined
+      let missing: unknown
+      for (const root of list) {
         try {
-          path = require.resolve(specifier)
-        } catch {
-          path = await resolveImport(specifier, root)
+          path = await locateExtension(specifier, root)
+          break
+        } catch (e) {
+          missing ??= e
         }
+      }
+      if (path === undefined) throw missing ?? new Error(`Cannot find ${specifier}`)
       if (options.fresh) delete require.cache[path]
       const url = pathToFileURL(path).href + (options.fresh ? `?reload=${++reloads}` : "")
       const mod = (await import(url)) as Record<string, unknown>
@@ -597,7 +614,7 @@ export function enclosing(src: string, off: number): { name: string; index: numb
     if (c === "]") depth++
     else if (c === "[" && depth) depth--
     else if (c === "[") {
-      const m = /\$[!#]{0,2}([A-Za-z_]\w*)$/.exec(src.slice(0, i))
+      const m = /\$!?#?([A-Za-z_]\w*)$/.exec(src.slice(0, i))
       if (m) return { name: `$${m[1]}`, index, argStart: argStart < 0 ? i + 1 : argStart }
     } else if (c === ";" && !depth) {
       if (argStart < 0) argStart = i + 1

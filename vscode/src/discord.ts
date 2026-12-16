@@ -1,5 +1,5 @@
 import { connect, type Socket } from "node:net"
-import { join } from "node:path"
+import { posix } from "node:path"
 
 export const OP = { handshake: 0, frame: 1, close: 2, ping: 3, pong: 4 } as const
 
@@ -35,8 +35,8 @@ export function socketPaths(platform: string = process.platform, env: NodeJS.Pro
   const ids = Array.from({ length: 10 }, (_, i) => `discord-ipc-${i}`)
   if (platform === "win32") return ids.map((id) => `\\\\?\\pipe\\${id}`)
   const base = env.XDG_RUNTIME_DIR || env.TMPDIR || env.TMP || env.TEMP || "/tmp"
-  const dirs = [base, join(base, "app", "com.discordapp.Discord"), join(base, "snap.discord")]
-  return dirs.flatMap((dir) => ids.map((id) => join(dir, id)))
+  const dirs = [base, posix.join(base, "app", "com.discordapp.Discord"), posix.join(base, "snap.discord")]
+  return dirs.flatMap((dir) => ids.map((id) => posix.join(dir, id)))
 }
 
 export interface Activity {
