@@ -3,7 +3,7 @@
 ## 1.1.0
 
 - JS/TS files are only checked when they import `@bydefeat/defeatscript` (or a local module that does) or sit in a folder of the new setting `defeatscript.commandFolders` (default `["commands"]`). Other projects' `{ type, code }` objects are no longer reported as unknown events, outlined, coloured or hovered.
-- The VS Code extension starts only in workspaces with `.ds` files or `@bydefeat/defeatscript` installed, instead of on every JS/TS file.
+- The VS Code extension also starts in workspaces with `.ds` files or `@bydefeat/defeatscript` installed; on a JS/TS file it still starts, and the server leaves files that do not use DefeatScript alone.
 - Reload Extensions refreshes the Functions view.
 - Variable checks look at one code region at a time, so a `$let` in one command no longer hides a missing one in another. `$env` reads and `$get` inside an extension function's code argument are no longer reported as never set.
 - Completion in `code:` strings escapes quotes and backslashes, and enum choices in snippets escape `,`, `|` and `\`.
