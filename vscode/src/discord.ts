@@ -1,8 +1,3 @@
-/**
- * Discord Rich Presence over Discord's local IPC socket, without a dependency: frames of a little-endian
- * int32 opcode, an int32 length and a JSON payload. Op 0 is the handshake, op 1 a command or event, op 2
- * close, op 3/4 ping/pong. Nothing here throws: every failure is logged and the presence is dropped.
- */
 import { connect, type Socket } from "node:net"
 import { join } from "node:path"
 
@@ -16,7 +11,6 @@ export function encode(op: number, payload: unknown): Buffer {
   return Buffer.concat([head, json])
 }
 
-/** The whole frames at the start of buf, and what is left of it (a frame not fully received yet). */
 export function decode(buf: Buffer): { frames: { op: number; data: any }[]; rest: Buffer } {
   const frames: { op: number; data: any }[] = []
   let at = 0
@@ -37,7 +31,6 @@ export function decode(buf: Buffer): { frames: { op: number; data: any }[]; rest
   return { frames, rest: buf.subarray(at) }
 }
 
-/** Where the Discord client may listen: discord-ipc-0..9, also in the Flatpak and Snap folders on Linux. */
 export function socketPaths(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
   const ids = Array.from({ length: 10 }, (_, i) => `discord-ipc-${i}`)
   if (platform === "win32") return ids.map((id) => `\\\\?\\pipe\\${id}`)
@@ -66,7 +59,6 @@ export class RichPresence {
     private readonly paths: string[] = socketPaths(),
   ) {}
 
-  /** Shows the activity, or clears it with null. Connects first if needed (at most every 30 seconds). */
   async setActivity(activity: Activity | null): Promise<void> {
     try {
       if (!(await this.connected())) return

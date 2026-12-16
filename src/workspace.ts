@@ -1,23 +1,17 @@
 import { readdir, readFile, stat } from "node:fs/promises"
 import { basename, extname, join, sep } from "node:path"
 
-/** Files that can hold DefeatScript: .ds files, and TS/JS files with `code:` strings. */
 export const SOURCE_EXTENSIONS = new Set([".ds", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", ".cts"])
-/** The glob a client watches for them. */
 export const SOURCE_GLOB = "**/*.{ds,ts,js,mjs,cjs,tsx,jsx,mts,cts}"
 const SKIPPED = new Set(["node_modules", "dist", "out", "build", "coverage"])
 
 export interface ScanLimits {
-  /** files read at most (default 2000) */
   maxFiles?: number
-  /** a larger file is left out (default 1 MB) */
   maxBytes?: number
 }
 
-/** Whether a folder is left out of a scan: dependencies, build output, and hidden folders (.git, ...). */
 export const skippedFolder = (name: string) => SKIPPED.has(name) || name.startsWith(".")
 
-/** Whether a path names a file a scan reads: a source file, not a declaration file, in no skipped folder. */
 export function scanned(path: string, root?: string): boolean {
   const ext = extname(path)
   if (!SOURCE_EXTENSIONS.has(ext) || /\.d\.[cm]?ts$/.test(path)) return false
@@ -28,10 +22,6 @@ export function scanned(path: string, root?: string): boolean {
     .some((part) => part && skippedFolder(part))
 }
 
-/**
- * The source files under roots with their text, folder by folder, at most maxFiles of them and none larger
- * than maxBytes. A file or folder that cannot be read is left out. Links are not followed.
- */
 export async function* workspaceFiles(
   roots: readonly string[],
   limits: ScanLimits = {},

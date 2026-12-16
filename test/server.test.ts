@@ -124,10 +124,6 @@ const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\
 
 type Wait = { until: (m: any) => boolean }
 
-/**
- * Runs the server (from source with Bun, or the command given) and writes each part in turn. A `{ until }`
- * part waits, up to a few seconds, for a message the server sends, instead of guessing how long a load takes.
- */
 const session = async (input: (string | Uint8Array | Wait)[], cmd = ["bun", `${import.meta.dir}/../src/main.ts`]) => {
   const proc = Bun.spawn(cmd, { stdin: "pipe", stdout: "pipe", stderr: "pipe" })
   const messages: any[] = []
@@ -248,7 +244,6 @@ test("a module repeating a built-in's name keeps the built-in usable; a throwing
   const dir = mkdtempSync(join(tmpdir(), "lsp-dup-"))
   try {
     const fn = (name: string, d: string) => `{ name: "${name}", description: "${d}", args: [], run: () => 1 }`
-    // the same function as a module and again in an array, as packages that export both do
     writeFileSync(
       join(dir, "dup.mjs"),
       `const f = ${fn("$toUpperCase", "overridden")}\nexport const ext = { name: "dup", functions: [f] }\nexport const all = [f, ${fn("$lspDupThing", "x")}]\n`,
@@ -387,7 +382,6 @@ const tempDir = async (prefix: string) => {
 
 const remove = async (dir: string) => (await import("node:fs")).rmSync(dir, { recursive: true, force: true })
 
-// a module whose functions have every kind of bad shape, next to good ones
 const BAD_FUNCTIONS = `let reads = 0
 export const fns = [
   { name: "$zzBad", run() {}, args: 1 },
@@ -396,7 +390,6 @@ export const fns = [
   { name: "$zzThrows", run() {}, get args() { throw new Error("boom") } },
   { name: "$zzGood", description: "fine", args: [{ kind: "enum", values: ["a", "b"] }], run() {} },
 ]
-// an args getter that answers once, then breaks: the server keeps what it read
 export const flip = { name: "$zzFlip", run() {}, get args() { return reads++ ? 1 : [{ kind: "number" }] } }
 `
 
@@ -434,7 +427,6 @@ test("a function with a bad shape is skipped with a warning and breaks neither c
   }
 })
 
-// the server as it ships (dist/server.mjs), run with Node: Bun forgives some module paths and errors Node does not
 let built: Promise<string> | undefined
 const nodeServer = () => {
   built ??= (async () => {
@@ -503,7 +495,6 @@ test.skipIf(!node)("under Node a bad extension function is logged and the server
   }
 })
 
-/** Packages without "exports" whose "main" has no extension, names a folder, or is missing. */
 const writeMainPackages = async (dir: string) => {
   const { mkdirSync, writeFileSync } = await import("node:fs")
   const { join } = await import("node:path")
@@ -603,16 +594,11 @@ test("with trusted: false the server loads no extension, from initialize or a co
 test("code: is a script only as an object key, outside comments, strings and template literals", () => {
   const BT = "`"
   const found = (text: string) => regions(doc("file:///s.ts", text)).map((r) => r.source)
-  // not keys
   expect(found('const a = cond ? code : "$sendd["')).toEqual([])
   expect(found('label: { code: 1 }; switch (x) { case code: "$sendd[" }')).toEqual([])
-  // in comments and strings
   expect(found('// code: "$sendd["\n/* { code: "$sendd[" } */ const s = "{ code: \'$sendd[\' }"')).toEqual([])
-  // in the text of a template skipped at ${}, and of nested templates
   expect(found(`const t = ${BT}\${x} { code: "$sendd[" } \${${BT}\${y} { code: '$sendd['}${BT}}${BT}`)).toEqual([])
-  // a regex with a quote in it does not hide what follows; neither does a division
   expect(found('if (/"/.test(s)) a = b / c / d; const o = { code: "$round[1]" }')).toEqual(["$round[1]"])
-  // keys after { or , (comments between), in a template's ${} and after a template
   expect(
     found(
       `const o = { ...rest, /* why */ code: "$round[2]" }\nconst t = ${BT}\${f({ code: '$round[3]' })}${BT}, u = { code: ${BT}$round[4]${BT} }`,
@@ -629,7 +615,6 @@ test("a template literal's CRLF line breaks reach the checker as \\n, positions 
   const ds = diagnostics(d)
   expect(ds.map((x) => x.message)).toEqual([expect.stringContaining("Unknown function $sendd")])
   expect(ds[0]?.range).toEqual({ start: { line: 2, character: 0 }, end: { line: 2, character: 9 } })
-  // completion maps back through the \r\n as well
   const items = completion(d, { line: 3, character: 4 })
   expect(items.find((i) => i.label === "$round")?.textEdit.range).toEqual({
     start: { line: 3, character: 0 },

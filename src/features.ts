@@ -27,28 +27,19 @@ import {
   walk,
 } from "./base"
 
-// ---------------------------------------------------------------------------------------------------------
-// what the stdlib's functions mean, for the features that read names out of their arguments
-
-/** A built-in function, not one an extension replaced: only then are its arguments known to mean this. */
 const builtin = (name: string, set: ReadonlySet<string>) => set.has(name) && meta.get(name)?.builtin === true
 
-/** Functions whose first argument is a variable name: set, updated (read and set) or read. */
 const VAR_SET = new Set(["$let"])
 const VAR_UPDATE = new Set(["$letSum", "$letSub", "$letMulti", "$letDivide"])
 const VAR_READ = new Set(["$get", "$has", "$delete", "$env"])
-/** Reads that fail (give nothing) when the variable was never set: $has and $delete are how scripts check */
 const VAR_NEEDS = new Set(["$get", "$env"])
 const VARS = new Set([...VAR_SET, ...VAR_UPDATE, ...VAR_READ])
-/** Variables functions set without being given the name ($httpRequest's result, $cooldown's time left). */
 const IMPLICIT = new Set(["result", "cooldown"])
-/** `$fn[name;code;params...]` defines a local function; `$call[name;args...]` calls one. */
 const LOCAL_DEF = new Set(["$fn", "$localFunction"])
 const LOCAL_CALL = new Set(["$call", "$callLocalFunction"])
 const COMMENT = new Set(["$c"])
 const CONDITION_KINDS = new Set(["expr", "lazyExpr"])
 
-/** The span of the text of a source slice without the whitespace around it. */
 const trimmed = (src: string, s: Span): Span => {
   let { start, end } = s
   while (start < end && /\s/.test(src[start] as string)) start++
@@ -56,7 +47,6 @@ const trimmed = (src: string, s: Span): Span => {
   return { start, end }
 }
 
-/** The name in a call's first argument when it is plain text: its span and value. */
 function nameArg(src: string, call: Call, l: Layout, index = 0): { name: string; span: Span } | undefined {
   const parts = call.args?.[index]
   const span = l.args[index]
@@ -65,14 +55,10 @@ function nameArg(src: string, call: Call, l: Layout, index = 0): { name: string;
   if (text === undefined) return undefined
   const t = trimmed(src, span)
   const name = src.slice(t.start, t.end)
-  // escapes make the value differ from the source: such a name is not worked with
   return name && name === text.trim() && !/[\s$]/.test(name) ? { name, span: t } : undefined
 }
 
 const defOf = (name: string): FunctionDef | undefined => registry.get(name)
-
-// ---------------------------------------------------------------------------------------------------------
-// variables
 
 interface VarUse {
   r: Region
@@ -84,12 +70,9 @@ interface VarUse {
 
 interface VarInfo {
   uses: VarUse[]
-  /** plain text arguments of other functions: a name there may be a variable ($loop's, $try's, $fn's...) */
   mentions: Set<string>
-  /** a variable function was given a name built at run time: any variable may be read or set */
   dynamicRead: boolean
   dynamicSet: boolean
-  /** a region does not parse: what it reads and sets is unknown */
   incomplete: boolean
 }
 
@@ -125,12 +108,6 @@ function variables(d: Doc): VarInfo {
   return info
 }
 
-/**
- * `$let` variables nothing reads (a hint, shown faded) and `$get`/`$env` of variables nothing sets (a
- * warning). Conservative: a name built at run time (`$get[$get[k]]`), a name also written as the plain text
- * of another function's argument (a `$loop` or `$try` variable, a `$fn` parameter), or code that does not
- * parse turns the check off rather than risk a false report. Names are compared across the whole document.
- */
 export function variableDiagnostics(d: Doc): Diagnostic[] {
   const info = variables(d)
   if (info.incomplete) return []
@@ -167,10 +144,6 @@ export function variableDiagnostics(d: Doc): Diagnostic[] {
   return out
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// events: the `type:` next to a `code:` in TS/JS
-
-/** Types of a command that are not events: where a slash command is registered. */
 const SLASH_TYPES: Record<string, string> = {
   global: "Slash command registered globally (the default).",
   guild: "Slash command registered per guild, with `$registerGuildApplicationCommands`.",
@@ -203,7 +176,6 @@ const INTENTS: [string, number][] = [
   ["DirectMessagePolls", 1 << 25],
 ]
 
-/** The names of the intents in a bit set. */
 export const intentNames = (bits: number): string[] => INTENTS.filter(([, b]) => bits & b).map(([n]) => n)
 
 const eventInfo = (name: string): { dispatch: string | null; intents: number } | undefined =>
@@ -211,7 +183,6 @@ const eventInfo = (name: string): { dispatch: string | null; intents: number } |
     ? (events as Record<string, { dispatch: string | null; intents: number }>)[name]
     : undefined
 
-/** What a command type means, in markdown, or undefined for a type DefeatScript does not know. */
 export function describeEvent(name: string): string | undefined {
   if (Object.hasOwn(SLASH_TYPES, name)) return `**${name}**\n\n${SLASH_TYPES[name]}`
   const e = eventInfo(name)
@@ -226,7 +197,6 @@ export function describeEvent(name: string): string | undefined {
   ].join("\n\n")
 }
 
-/** The distinct `type:` literals of the objects holding code. */
 const typeLiterals = (d: Doc): Literal[] => {
   if (!d.script) return []
   const seen = new Map<number, Literal>()
@@ -234,7 +204,6 @@ const typeLiterals = (d: Doc): Literal[] => {
   return [...seen.values()]
 }
 
-/** A warning on each `type:` that is no event DefeatScript knows (an extension can add its own). */
 export function eventDiagnostics(d: Doc): Diagnostic[] {
   return typeLiterals(d).flatMap((t) => {
     if (eventInfo(t.value) || Object.hasOwn(SLASH_TYPES, t.value)) return []
@@ -277,9 +246,6 @@ export function eventCompletion(d: Doc, pos: Position) {
   }))
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// hover for the $!/$# flags and the operators of conditions
-
 const FLAGS: Record<string, string> = {
   "!": "`$!fn[...]`: runs the call but outputs nothing.",
   "#": "`$#fn[...]`: if the call fails, stops the command quietly instead of reporting the error.",
@@ -303,7 +269,6 @@ interface OpToken {
   end: number
 }
 
-/** The operators of a condition and its literal operands, from the tree parseExpr builds. */
 function conditionParts(src: string, parts: Part[]): { ops: OpToken[]; operands: (Expr & { kind: "operand" })[] } {
   const ops: OpToken[] = []
   const operands: (Expr & { kind: "operand" })[] = []
@@ -319,7 +284,6 @@ function conditionParts(src: string, parts: Part[]): { ops: OpToken[]; operands:
       ops.push({ op: "!", start: e.span.start, end: e.span.start + 1 })
       visit(e.operand)
     } else {
-      // between the two sides there is only the operator, parentheses and space
       const at = src.indexOf(e.op, e.left.span.end)
       if (at >= 0 && at < e.right.span.start) ops.push({ op: e.op, start: at, end: at + e.op.length })
       visit(e.left)
@@ -330,7 +294,6 @@ function conditionParts(src: string, parts: Part[]): { ops: OpToken[]; operands:
   return { ops, operands }
 }
 
-/** The argument of call holding off, and its spec. */
 const argIndexAt = (l: Layout, off: number) => l.args.findIndex((s) => off >= s.start && off <= s.end)
 
 export function syntaxHover(d: Doc, pos: Position) {
@@ -353,16 +316,12 @@ export function syntaxHover(d: Doc, pos: Position) {
   return op && value ? { contents: { kind: "markdown", value }, range: rangeOf(d, r, op.start, op.end) } : null
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// folding
-
 export interface FoldingRange {
   startLine: number
   endLine: number
   kind?: "comment" | "region"
 }
 
-/** Calls whose brackets span lines fold, `$c[...]` comments as comments. */
 export function foldingRanges(d: Doc): FoldingRange[] {
   const out: FoldingRange[] = []
   const starts = new Set<number>()
@@ -374,7 +333,6 @@ export function foldingRanges(d: Doc): FoldingRange[] {
       if (l.close === undefined) return true
       const start = rangeOf(d, r, call.span.start, l.close)
       const closeAt = r.map[l.close] as number
-      // a ] that starts its line stays visible, as for braces
       const lineStart = closeAt - start.end.character
       const alone = d.text.slice(lineStart, closeAt).trim() === ""
       const endLine = start.end.line - (alone ? 1 : 0)
@@ -392,9 +350,6 @@ export function foldingRanges(d: Doc): FoldingRange[] {
   return out
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// semantic tokens
-
 export const tokenTypes = [
   "function",
   "variable",
@@ -411,7 +366,6 @@ const T = Object.fromEntries(tokenTypes.map((t, i) => [t, i])) as Record<string,
 const M = Object.fromEntries(tokenModifiers.map((m, i) => [m, 1 << i])) as Record<string, number>
 
 interface Token {
-  /** document offsets */
   start: number
   end: number
   type: number
@@ -462,7 +416,6 @@ function regionTokens(r: Region, push: (s: number, e: number, type: string, mods
         if (n) push(n.span.start, n.span.end, "variable", builtin(call.name, VAR_SET) ? M.declaration : 0)
         return
       }
-      // $fn[name;code;params...] and $call[name;...]: the names of a local function and its parameters
       const local = builtin(call.name, LOCAL_DEF) ? "def" : builtin(call.name, LOCAL_CALL) ? "call" : undefined
       if (local && (i === 0 || (local === "def" && i >= 2))) {
         const n = nameArg(src, call, l, i)
@@ -484,10 +437,6 @@ function regionTokens(r: Region, push: (s: number, e: number, type: string, mods
   })
 }
 
-/**
- * Semantic tokens, encoded as LSP wants them (relative lines and characters, five numbers each), for the
- * whole document or the lines of range.
- */
 export function semanticTokens(d: Doc, range?: Range): { data: number[] } {
   const tokens: Token[] = []
   for (const r of regions(d))
@@ -508,11 +457,9 @@ export function semanticTokens(d: Doc, range?: Range): { data: number[] } {
     char = c
   }
   for (const t of tokens) {
-    // tokens never overlap: the first of two that do is kept
     if (t.start < last) continue
     last = t.end
     const a = docRange(d, t.start, t.end)
-    // a token on several lines (a comment) is one per line
     for (let l = a.start.line; l <= a.end.line; l++) {
       const from = l === a.start.line ? a.start.character : 0
       const to =
@@ -525,10 +472,6 @@ export function semanticTokens(d: Doc, range?: Range): { data: number[] } {
   return { data }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// colours
-
-/** Discord's named colours, as DefeatScript's parseColor reads them (it is not exported). */
 const NAMED_COLORS: Record<string, number> = {
   Default: 0x000000,
   White: 0xffffff,
@@ -564,7 +507,6 @@ const NAMED_COLORS: Record<string, number> = {
 
 const HEX = /^#([0-9a-f]{6}|[0-9a-f]{3})$/i
 
-/** A colour as DefeatScript reads one: a Discord colour name, #rrggbb or #rgb (# optional) or a number. */
 export function parseColor(text: string): number | undefined {
   const t = text.trim()
   const named = Object.entries(NAMED_COLORS).find(([k]) => k.toLowerCase() === t.toLowerCase())
@@ -575,7 +517,6 @@ export function parseColor(text: string): number | undefined {
   return undefined
 }
 
-/** The built-in functions taking a colour, and which arguments are colours. */
 const COLOR_ARGS: Record<string, number[]> = {
   $color: [0],
   $addContainer: [1],
@@ -584,7 +525,6 @@ const COLOR_ARGS: Record<string, number[]> = {
   $editRoleColors: [2, 3, 4],
 }
 
-/** Whether argument i of a call is a colour: of a built-in that takes one there, as a string. */
 const colorArg = (name: string, i: number) =>
   Object.hasOwn(COLOR_ARGS, name) &&
   COLOR_ARGS[name]?.includes(i) &&
@@ -596,10 +536,6 @@ export interface ColorInformation {
   color: { red: number; green: number; blue: number; alpha: number }
 }
 
-/**
- * Colours written in the code: the colour arguments of `$color`, `$addContainer`, the role functions (a
- * name, a hex or a number), and any argument that is exactly a `#rrggbb` or `#rgb` hex.
- */
 export function documentColors(d: Doc): ColorInformation[] {
   const out: ColorInformation[] = []
   for (const r of regions(d)) {
@@ -628,22 +564,17 @@ export function documentColors(d: Doc): ColorInformation[] {
   return out
 }
 
-/** How a colour picked in the editor is written: as the hex or the number the code used, or the other. */
 export function colorPresentations(d: Doc, color: ColorInformation["color"], range: Range) {
   const byte = (x: number) => Math.max(0, Math.min(255, Math.round(x * 255)))
   const n = (byte(color.red) << 16) | (byte(color.green) << 8) | byte(color.blue)
   const current = d.text.slice(offsetAt(d.text, range.start), offsetAt(d.text, range.end))
   let hex = `#${n.toString(16).padStart(6, "0")}`
-  // the case of the hex written there is kept
   if (!/^#[0-9a-f]+$/.test(current)) hex = hex.toUpperCase()
   const asHex = { label: hex, textEdit: { range, newText: hex } }
   const asInt = { label: String(n), textEdit: { range, newText: String(n) } }
   if (/^\d+$/.test(current)) return [asInt, asHex]
   return current.startsWith("#") ? [asHex] : [asHex, asInt]
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// document symbols
 
 export interface DocumentSymbol {
   name: string
@@ -659,7 +590,6 @@ const contains = (outer: Range, inner: Range) =>
     (outer.start.line === inner.start.line && outer.start.character <= inner.start.character)) &&
   (outer.end.line > inner.end.line || (outer.end.line === inner.end.line && outer.end.character >= inner.end.character))
 
-/** The `$fn`/`$localFunction` definitions of a region. */
 function functionSymbols(d: Doc, r: Region): DocumentSymbol[] {
   const ast = astOf(r.source)
   if (!ast) return []
@@ -683,10 +613,6 @@ function functionSymbols(d: Doc, r: Region): DocumentSymbol[] {
   return out
 }
 
-/**
- * Outline: in .ds files the local functions; in TS/JS each `code:` (named by its object's `name:`, else its
- * `type:`) with the local functions it defines.
- */
 export function documentSymbols(d: Doc): DocumentSymbol[] {
   if (!d.script) return regions(d).flatMap((r) => functionSymbols(d, r))
   return regions(d).map((r) => {
@@ -704,9 +630,6 @@ export function documentSymbols(d: Doc): DocumentSymbol[] {
     }
   })
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// rename: variables and local functions, within one region
 
 interface Target {
   r: Region
@@ -734,7 +657,6 @@ const targetAt = (d: Doc, pos: Position): Target | undefined => {
   return undefined
 }
 
-/** Every place of a name in the target's region, or undefined when one cannot be renamed safely. */
 function occurrences(d: Doc, t: Target): Span[] | undefined {
   const ast = astOf(t.r.source)
   if (!ast) return undefined
@@ -753,7 +675,6 @@ function occurrences(d: Doc, t: Target): Span[] | undefined {
     }
     if (builtin(call.name, VARS)) named(0)
     else if (builtin(call.name, LOCAL_DEF)) for (let i = 2; i < (call.args?.length ?? 0); i++) named(i)
-    // the name as plain text of another function's argument may be a variable ($loop's, $try's) or not
     const from = builtin(call.name, VARS) ? 1 : builtin(call.name, LOCAL_DEF) ? 1 : 0
     ;(call.args ?? []).forEach((parts, i) => {
       if (i < from || (builtin(call.name, LOCAL_DEF) && i >= 2)) return
@@ -785,9 +706,6 @@ export function rename(d: Doc, pos: Position, newName: string) {
   }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// quick fixes
-
 export interface CodeAction {
   title: string
   kind: "quickfix"
@@ -797,10 +715,8 @@ export interface CodeAction {
   command?: { title: string; command: string; arguments?: unknown[] }
 }
 
-/** The command the client runs to set `defeatscript.allowUnsafe` to true. */
 export const ALLOW_UNSAFE_COMMAND = "defeatscript.allowUnsafe"
 
-/** The call a diagnostic is on: the one starting where its range starts. */
 function callOf(d: Doc, diag: Diagnostic): { r: Region; call: Call; l: Layout } | undefined {
   const at = regionAt(d, offsetAt(d.text, diag.range.start))
   const ast = at && astOf(at.r.source)
@@ -859,7 +775,6 @@ function unclosedFixes(d: Doc, diag: Diagnostic): CodeAction[] {
   const { r } = at
   const src = r.source
   const out: CodeAction[] = []
-  // ] added at the end of the line the [ opens on, or at the end of the code: as many as make it parse
   const eol = src.indexOf("\n", at.off)
   const end = src.trimEnd().length
   const places = [...new Set([eol < 0 ? end : src.slice(0, eol).trimEnd().length, end])]
@@ -878,7 +793,6 @@ function unclosedFixes(d: Doc, diag: Diagnostic): CodeAction[] {
 
 function enumFixes(d: Doc, diag: Diagnostic): CodeAction[] {
   const at = callOf(d, diag)
-  // data.index counts from 0, the message from 1
   const index =
     typeof diag.data?.index === "number"
       ? diag.data.index
@@ -908,7 +822,6 @@ function arityFixes(d: Doc, diag: Diagnostic): CodeAction[] {
   const n = Number(max)
   const extra = l.args.length - n
   if (extra <= 0) return []
-  // with no argument allowed the brackets go too; else from the ; after the last allowed one
   const span =
     n === 0 ? { start: open, end: close + 1 } : { start: (l.args[n - 1] as Span).end, end: (l.args.at(-1) as Span).end }
   const title = extra === 1 ? "Remove the extra argument" : `Remove the ${extra} extra arguments`
@@ -930,7 +843,6 @@ function unusedFixes(d: Doc, diag: Diagnostic): CodeAction[] {
   const ast = at && astOf(at.r.source)
   if (!at || !ast) return []
   const call = callsAt(ast, at.off).at(-1)
-  // only a $let whose value runs nothing: removing it changes nothing else
   if (!call || !builtin(call.name, VAR_SET) || !(call.args ?? []).every((p) => staticText(p) !== undefined)) return []
   if (call.negated || call.silent || call.props.length || !verbatim(d, at.r, call.span.start, call.span.end)) return []
   return [
@@ -957,7 +869,6 @@ const FIXES: Record<string, (d: Doc, diag: Diagnostic) => CodeAction[]> = {
   ],
 }
 
-/** Quick fixes for the DefeatScript diagnostics the editor sends with a codeAction request. */
 export function codeActions(d: Doc, diagnostics: readonly Diagnostic[], only?: readonly string[]): CodeAction[] {
   if (only?.length && !only.some((k) => k === "quickfix" || k === "")) return []
   return diagnostics.flatMap((diag) => {

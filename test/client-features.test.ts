@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-// only modules that do not import vscode: test/extension.test.ts mocks it, and the first mock of a module wins
 import { decode, encode, OP, RichPresence, socketPaths } from "../vscode/src/discord"
 import { byModule, functionMarkdown, parseFunctions, signature } from "../vscode/src/docs"
 import { FEATURES, features } from "../vscode/src/features"
@@ -22,11 +21,9 @@ const code = (text: string) => codeRanges(text).map((r) => text.slice(r.start, r
 test("code: strings are found like the server finds them, approximately", () => {
   expect(code(`x({ name: "a", code: "$ping" })`)).toEqual(["$ping"])
   expect(code(`x({ "code": '$a', 'code': \`$b\` })`)).toEqual(["$a", "$b"])
-  // not a key, in a comment, in a string, or a template with \${}
   expect(code(`a ? code : "$x"`)).toEqual([])
   expect(code(`// { code: "$x" }\n/* , code: "$y" */ "{ code: '$z' }"`)).toEqual([])
   expect(code("({ code: `$a ${b}` })")).toEqual([])
-  // escapes and an unclosed string
   expect(code(`({ code: "$a[\\"]" })`)).toEqual([`$a[\\"]`])
   expect(code(`({ code: "$a\n})`)).toEqual(["$a"])
   const text = `({ code: "$a" })`
@@ -42,19 +39,15 @@ test("the comment toggle wraps and unwraps code in $c[ ]", () => {
   const text = "({ code: `\n  $ping\n  $send[hi]\n` })"
   const ranges = codeRanges(text)
   const at = text.indexOf("$ping") + 2
-  // an empty selection: its line, trimmed
   const once = apply(text, toggleComment(text, ranges, [{ start: at, end: at }]))
   expect(once).toBe("({ code: `\n  $c[ $ping ]\n  $send[hi]\n` })")
   const back = toggleComment(once, codeRanges(once), [{ start: at, end: at }])
   expect(apply(once, back)).toBe(text)
-  // across lines: each line, wrapped together unless all are comments
   const all = toggleComment(text, ranges, [{ start: text.indexOf("$ping"), end: text.indexOf("]") }])
   expect(apply(text, all)).toBe("({ code: `\n  $c[ $ping ]\n  $c[ $send[hi] ]\n` })")
-  // a selection on one line, and nothing outside code
   const sel = { start: text.indexOf("hi"), end: text.indexOf("hi") + 2 }
   expect(apply(text, toggleComment(text, ranges, [sel]))).toContain("$send[$c[ hi ]]")
   expect(toggleComment(text, ranges, [{ start: 0, end: 0 }])).toEqual([])
-  // two cursors on one line edit it once
   expect(toggleComment(text, ranges, [sel, { start: sel.start + 1, end: sel.start + 1 }])).toHaveLength(1)
 })
 
@@ -136,7 +129,6 @@ test.skipIf(process.platform === "win32")(
       expect(received[1]?.data.cmd).toBe("SET_ACTIVITY")
       expect(received[2]?.data.args.activity).toBeUndefined()
       rpc.dispose()
-      // nothing listening: logged, not thrown
       const none = new RichPresence("1", (m) => logs.push(m), [join(dir, "missing")])
       await none.setActivity({ details: "x" })
       expect(logs.at(-1)).toContain("Discord is not running")

@@ -22,7 +22,6 @@ import { eventCompletion, eventDiagnostics, eventHover, syntaxHover, variableDia
 export * from "./base"
 export * from "./features"
 
-/** A stable code for each message of the checker, and what a quick fix needs to know. */
 function classify(reason: string): { code: string; data?: Record<string, unknown> } {
   const unknown = /^Unknown function (\$\w+)/.exec(reason)
   if (unknown) return { code: "unknown-function", data: { name: unknown[1] } }
@@ -49,33 +48,23 @@ function classify(reason: string): { code: string; data?: Record<string, unknown
 }
 
 export interface DiagnosticOptions {
-  /** unused and undefined variables (default true) */
   variables?: boolean
 }
 
-/**
- * The problems of a document: the checker's (each with a stable `code`), unknown `type:` events in TS/JS,
- * and unless options.variables is false, unused and undefined variables.
- */
 export function diagnostics(d: Doc, allowUnsafe = false, options: DiagnosticOptions = {}): Diagnostic[] {
   const found = regions(d).flatMap((r) => {
     let errors: DefeatError[]
     try {
       errors = check(parseSource(r.source), registry, r.source, { allowUnsafe })
     } catch (e) {
-      // the parser recurses per nesting level: thousands of open $if[ overflow the stack, which must
-      // still end in a diagnostic, or the editor keeps showing the previous ones
       if (e instanceof RangeError) errors = [new DefeatError("Code is nested too deeply to check")]
       else if (e instanceof DefeatError) errors = [e]
-      // anything else is a bug, here or in a function's definition: said on the code rather than thrown, so
-      // the other regions are still checked and the editor does not keep stale diagnostics
       else errors = [new DefeatError(`Could not check this code: ${messageOf(e)}`)]
     }
     return errors.map((e): Diagnostic => {
       const { code, data } = classify(e.reason)
       return {
         range: rangeOf(d, r, e.span?.start ?? 0, e.span?.end ?? r.source.length),
-        // functions of extensions (DefeatDB, DefeatCanvas, a bot's own) are not in this registry: a warning
         severity: code === "unknown-function" ? 2 : 1,
         source: "defeatscript",
         message: e.reason,
@@ -114,7 +103,6 @@ const snippet = (fn: FunctionDef, flags: string) => {
 }
 
 export function completion(d: Doc, pos: Position) {
-  // the event of a `type: "..."` next to a `code:`
   const events = eventCompletion(d, pos)
   if (events) return events
   const at = locate(d, pos)
@@ -124,7 +112,6 @@ export function completion(d: Doc, pos: Position) {
   if (w.dollar >= 0) {
     const range = rangeOf(d, r, w.dollar, off)
     const flags = r.source.slice(w.dollar + 1, w.start)
-    // one function whose item cannot be made is left out, not the whole list
     return [...meta.values()].flatMap(({ fn, module }) => {
       try {
         return [
@@ -153,7 +140,6 @@ export function completion(d: Doc, pos: Position) {
   return (spec.values ?? []).map((v) => ({ label: v, kind: 20, textEdit: { range, newText: v } }))
 }
 
-/** Hover: a function's signature, tier and module; else a `$!`/`$#` flag, a condition's operator or an event. */
 export function hover(d: Doc, pos: Position) {
   const at = locate(d, pos)
   if (!at) return eventHover(d, pos)
@@ -186,10 +172,6 @@ export function signatureHelp(d: Doc, pos: Position) {
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-/**
- * Where an extension's function is defined: the line of its module file with `name: "$x"` (or '$x', or a
- * quoted key), else the file's first line. undefined when the file cannot be read.
- */
 export function extensionLocation(name: string, file: string) {
   let text: string
   try {
@@ -214,7 +196,6 @@ export function definition(d: Doc, pos: Position) {
   if (!at) return null
   const { word, dollar } = wordAt(at.r.source, at.off)
   if (!word) return null
-  // a function of a loaded extension: its source
   const file = dollar >= 0 ? meta.get(`$${word}`)?.file : undefined
   if (file) return extensionLocation(`$${word}`, file) ?? null
   const re = new RegExp(String.raw`\$(?:fn|localFunction)\[\s*(${word})\s*[;\]]`)
@@ -235,7 +216,6 @@ export interface FunctionInfo {
   args: { kind: string; optional?: boolean; rest?: boolean; values?: string[] }[]
 }
 
-/** Every function known now (stdlib, built-in modules, loaded extensions): the `defeatscript/functions` request. */
 export function functionList(): FunctionInfo[] {
   return [...meta.values()].map(({ fn, module }) => ({
     name: fn.name,

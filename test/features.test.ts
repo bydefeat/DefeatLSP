@@ -32,7 +32,6 @@ const ds = (text: string) => doc("file:///f.ds", text)
 const pos = (text: string, needle: string, delta = 0) => positionAt(text, text.indexOf(needle) + delta)
 const codes = (list: Diagnostic[]) => list.map((x) => x.code)
 
-/** The text after applying a code action's edits (one per action, as these are). */
 const apply = (text: string, action: { edit?: { changes: Record<string, { range: any; newText: string }[]> } }) => {
   const edits = Object.values(action.edit?.changes ?? {}).flat()
   const off = (p: { line: number; character: number }) => {
@@ -54,9 +53,6 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true })
 })
-
-// ---------------------------------------------------------------------------------------------------------
-// diagnostic codes and quick fixes
 
 test("every diagnostic has a stable code", () => {
   expect(codes(diagnostics(ds("$sendd[x]")))).toEqual(["unknown-function"])
@@ -80,11 +76,9 @@ test("unknown function: did you mean, up to three, best first", () => {
   expect(actions[0]?.isPreferred).toBe(true)
   expect(actions.length).toBeLessThanOrEqual(3)
   expect(apply(text, actions[0] as any)).toBe("hi $send[x]")
-  // the flags stay; a case slip is the first suggestion
   const flagged = ds("$!#ROUND[1]")
   const fix = codeActions(flagged, diagnostics(flagged))[0]
   expect(apply("$!#ROUND[1]", fix as any)).toBe("$!#round[1]")
-  // nothing close: no action
   const far = ds("$qqqqqqqqqqqq")
   expect(codeActions(far, diagnostics(far))).toEqual([])
 })
@@ -103,7 +97,6 @@ test("unclosed bracket: insert the missing ] where it makes the code parse", () 
   expect(actions.map((a) => a.title)).toEqual(["Insert missing `]` at the end of the code"])
   expect(apply(one, actions[0] as any)).toBe("$if[a;$round[1]]")
   expect(diagnostics(ds(apply(one, actions[0] as any)))).toEqual([])
-  // on its line, or at the end of all the code; two missing are both inserted
   const two = "$if[$round[1;2\nok"
   const d2 = ds(two)
   const fixes = codeActions(d2, diagnostics(d2))
@@ -154,12 +147,8 @@ test("code actions ignore other sources, unknown codes and other kinds", () => {
   expect(codeActions(d, [{ ...(diag as Diagnostic), code: "constructor" }])).toEqual([])
   expect(codeActions(d, diagnostics(d), ["refactor"])).toEqual([])
   expect(codeActions(d, diagnostics(d), ["quickfix"]).length).toBeGreaterThan(0)
-  // a stale diagnostic, whose call is now known, gets no fix
   expect(codeActions(ds("$send[x]"), [diag as Diagnostic])).toEqual([])
 })
-
-// ---------------------------------------------------------------------------------------------------------
-// variables
 
 test("unused $let is a faded hint, $get of a name never set a warning", () => {
   const text = "$let[a;1]$let[b;2]$get[a]$get[c]$has[d]"
@@ -170,7 +159,6 @@ test("unused $let is a faded hint, $get of a name never set a warning", () => {
   ])
   expect(list[0]?.range).toEqual({ start: pos(text, "b;"), end: pos(text, "b;", 1) })
   expect(list[1]?.message).toBe('Variable "c" is never set in this script')
-  // the unused one can be removed when its value runs nothing
   const d = ds(text)
   const [remove] = codeActions(d, [list[0] as Diagnostic])
   expect(apply(text, remove as any)).toBe("$let[a;1]$get[a]$get[c]$has[d]")
@@ -185,25 +173,16 @@ test("unused $let is a faded hint, $get of a name never set a warning", () => {
 
 test("variable checks stay quiet when they cannot be sure", () => {
   const quiet = (text: string) => codes(diagnostics(ds(text))).filter((c) => c.endsWith("variable"))
-  // names set by other functions: $loop, $try, $fn parameters, $httpRequest's result
   expect(quiet("$loop[3;$get[i];i]$try[$jsonParse[x];$get[err];err]$fn[f;$get[n];n]$get[result]")).toEqual([])
-  // a name read at run time could be any variable; a name set at run time could be any
   expect(quiet("$let[a;1]$get[$get[k]]")).toEqual(["undefined-variable"])
   expect(quiet("$let[$get[k];1]$get[z]$let[k;1]")).toEqual([])
-  // dynamic names, escapes, code that does not parse, comments
   expect(quiet("$get[a\\$b]$let[x;1")).toEqual([])
   expect(quiet("$c[$get[nothing]]")).toEqual([])
-  // updates read and write
   expect(quiet("$letSum[n;1]$get[n]")).toEqual([])
-  // across the code: strings of one file
   const ts = doc("file:///v.ts", 'const a = [{ code: "$let[shared;1]" }, { code: "$get[shared]" }]')
   expect(codes(diagnostics(ts))).toEqual([])
-  // turned off
   expect(diagnostics(ds("$let[a;1]"), false, { variables: false })).toEqual([])
 })
-
-// ---------------------------------------------------------------------------------------------------------
-// folding
 
 test("calls spanning lines fold, comments as comments, in .ds and code: strings", () => {
   const text = "$if[$get[x] == 1;\n  yes;\n  no\n]\n$c[a\nnote]\n$round[1]"
@@ -217,10 +196,6 @@ test("calls spanning lines fold, comments as comments, in .ds and code: strings"
   expect(foldingRanges(ds("$if[a;b"))).toEqual([])
 })
 
-// ---------------------------------------------------------------------------------------------------------
-// semantic tokens
-
-/** The tokens decoded: [line, character, text, type, modifiers]. */
 const decode = (text: string, data: number[]) => {
   const lines = text.split("\n")
   const out: [number, number, string, string, string[]][] = []
@@ -275,7 +250,6 @@ test("semantic tokens: functions, variables, operators, literals, comments, flag
     [1, 0, "more]", "comment", []],
     [1, 5, "$function", "function", ["unsafe", "defaultLibrary"]],
   ])
-  // a range keeps only its lines
   const ranged = decode(
     text,
     semanticTokens(ds(text), { start: { line: 1, character: 0 }, end: { line: 1, character: 9 } }).data,
@@ -299,9 +273,6 @@ test("semantic tokens map into code: strings and mark local functions and events
   ])
 })
 
-// ---------------------------------------------------------------------------------------------------------
-// colours
-
 test("colours: colour arguments and #hex anywhere, with presentations", () => {
   const text = "$color[#5865F2]$addContainer[x;Red]$editRoleColors[g;r;16711680;#0f0]$send[#abc]$send[Red]$send[123]"
   const d = ds(text)
@@ -315,13 +286,9 @@ test("colours: colour arguments and #hex anywhere, with presentations", () => {
   expect(colorPresentations(d, blue, (colors[3] as any).range).map((p) => p.label)).toEqual(["#0000ff"])
   expect(colorPresentations(d, blue, (colors[2] as any).range).map((p) => p.label)).toEqual(["255", "#0000FF"])
   expect(colorPresentations(d, blue, (colors[1] as any).range).map((p) => p.label)).toEqual(["#0000FF", "255"])
-  // in a code: string, but not when an escape makes the text differ from the value
   const ts = doc("file:///c.ts", 'x = { code: "$color[#ff0000]$color[\\x23ff0000]" }')
   expect(documentColors(ts)).toHaveLength(1)
 })
-
-// ---------------------------------------------------------------------------------------------------------
-// hover, completion
 
 test("hover explains $! and $# flags and condition operators", () => {
   const text = "$!#round[1] $if[$get[a] <= 2 || !b;x]"
@@ -334,7 +301,6 @@ test("hover explains $! and $# flags and condition operators", () => {
   expect(le?.range).toEqual({ start: pos(text, "<="), end: pos(text, "<=", 2) })
   expect(hover(d, pos(text, "||", 1))?.contents.value).toContain("or")
   expect(hover(d, pos(text, "!b"))?.contents.value).toContain("not")
-  // not a condition argument: nothing
   expect(hover(ds("$send[a == b]"), { line: 0, character: 8 })).toBeNull()
 })
 
@@ -353,7 +319,6 @@ test("events next to code: hover, diagnostics, quick fix and completion", () => 
   const items = completion(d, pos(text, "guildMember", 2))
   expect(items.map((i) => i.label)).toEqual(expect.arrayContaining(["messageCreate", "interactionCreate", "guild"]))
   expect((items[0] as any).textEdit.range).toEqual({ start: pos(text, "guildMember"), end: pos(text, '", code: "hi') })
-  // slash command types are known; a type with no code: next to it is not looked at
   expect(diagnostics(doc("file:///s.ts", '({ type: "guild", code: "x" }, { type: "nope" })'))).toEqual([])
 })
 
@@ -362,9 +327,6 @@ test("true and false complete in boolean arguments", () => {
   const items = completion(ds(text), { line: 0, character: text.length })
   expect(items.map((i) => i.label)).toEqual(["true", "false"])
 })
-
-// ---------------------------------------------------------------------------------------------------------
-// symbols, rename, definition
 
 test("document symbols: local functions, and in TS/JS each code: named by its object", () => {
   const text =
@@ -395,11 +357,9 @@ test("rename variables and local functions within one code region", () => {
   expect(apply(fns, { edit: rename(f, pos(fns, "greet]"), "hello") } as any)).toBe(
     "$fn[hello;Hi $get[who];who]$call[hello;x]$callLocalFunction[hello]",
   )
-  // a parameter and the $get of it
   expect(apply(fns, { edit: rename(f, pos(fns, "who]"), "name") } as any)).toBe(
     "$fn[greet;Hi $get[name];name]$call[greet;x]$callLocalFunction[greet]",
   )
-  // not on a name; a name also plain text of another function (maybe a $loop variable): refused
   expect(prepareRename(d, pos(text, "let"))).toBeNull()
   expect(prepareRename(ds("$loop[2;$get[i];i]"), { line: 0, character: 13 })).toBeNull()
   expect(() => rename(f, pos(fns, "greet]"), "bad name")).toThrow()
@@ -421,7 +381,6 @@ test("go to definition opens an extension's source at its name", async () => {
     range: { start: { line: 2, character: 11 }, end: { line: 2, character: 21 } },
   })
   expect(definition(ds(text), pos(text, "DefTwo"))?.range.start).toEqual({ line: 4, character: 13 })
-  // built-ins have no file; local functions still resolve
   expect(definition(ds("$round[1]"), { line: 0, character: 2 })).toBeNull()
 })
 
@@ -453,9 +412,6 @@ test("a fresh load reads an extension's file again; resetFunctions forgets exten
   expect(codes(diagnostics(ds("$lspReloadB $lspReloadA")))).toEqual(["unknown-function"])
 })
 
-// ---------------------------------------------------------------------------------------------------------
-// workspace scan
-
 test("workspaceFiles reads source files, skipping dependencies, output, hidden folders and big files", async () => {
   const dir = tempDir("lsp-scan-")
   for (const sub of ["src", "node_modules/x", "dist", ".git", ".hidden"]) mkdirSync(join(dir, sub), { recursive: true })
@@ -483,17 +439,10 @@ test("workspaceFiles reads source files, skipping dependencies, output, hidden f
   expect(scanned(join(dir, "src/d.d.ts"), dir)).toBe(false)
 })
 
-// ---------------------------------------------------------------------------------------------------------
-// the server process
-
 const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
 const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
 type Wait = { until: (m: any) => boolean }
 
-/**
- * Runs the server from source and writes each part in turn; a `{ until }` waits for a message, a function
- * runs then (to change a file between messages) and gives the part to write.
- */
 const session = async (input: (string | Wait | (() => string))[]) => {
   const proc = Bun.spawn(["bun", `${import.meta.dir}/../src/main.ts`], {
     stdin: "pipe",
@@ -581,7 +530,6 @@ test("the server advertises the new capabilities and answers their requests", as
   expect(result(messages, 7).find((f: any) => f.name === "$round").args[0]).toEqual({ kind: "number" })
   const diags = published(messages, uri).at(-1).params.diagnostics
   expect(diags.map((x: any) => x.code)).toEqual(["unknown-function"])
-  // with the diagnostic the editor sends back, a quick fix
   const fixes = await session([
     rpc({ id: 1, method: "initialize", params: {} }),
     reply(1),
@@ -646,13 +594,11 @@ test("feature toggles turn features off, and a missing features object means the
     rpc({ id: 7, method: "textDocument/documentColor", params: td }),
     rpc({ id: 8, method: "textDocument/codeAction", params: { ...td, range: at, context: { diagnostics: [] } } }),
     reply(8),
-    // only variables off
     rpc({
       method: "workspace/didChangeConfiguration",
       params: { settings: { defeatscript: { features: { variables: false } } } },
     }),
     { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 1) },
-    // no features at all: every default, variables back on
     rpc({ method: "workspace/didChangeConfiguration", params: { settings: { defeatscript: {} } } }),
     { until: (m) => published([m], uri).some((x) => x.params.diagnostics.length === 2) },
     rpc({ id: 9, method: "textDocument/foldingRange", params: td }),
@@ -691,13 +637,11 @@ test("workspace diagnostics: closed files are checked from disk, updated and cle
     rpc({ method: "initialized", params: {} }),
     has(cmd, 1),
     { until: (m) => m.method === "client/registerCapability" },
-    // fixed on disk: the warning goes
     () => {
       writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$send[1]" }\n')
       return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })
     },
     has(cmd, 0),
-    // broken again, then deleted
     () => {
       writeFileSync(join(dir, "src", "cmd.ts"), 'export default { code: "$sendd[2]" }\n')
       return rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: cmd, type: 2 }] } })

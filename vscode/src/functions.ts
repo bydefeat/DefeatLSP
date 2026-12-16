@@ -3,18 +3,15 @@ import * as vscode from "vscode"
 import type { LanguageClient } from "vscode-languageclient/node"
 import { byModule, type FunctionInfo, functionMarkdown, parseFunctions } from "./docs"
 
-/** The custom request that lists every function the server knows (built-ins and loaded extensions). */
 export const FUNCTIONS_REQUEST = "defeatscript/functions"
 const FAVORITES_KEY = "defeatscript.favorites"
 const DOCS_SCHEME = "defeatscript-function"
 
 const t = (message: string, ...args: (string | number)[]) => vscode.l10n.t(message, ...args)
 
-/** The functions from the server, asked again each time it (re)starts. */
 export class FunctionStore {
   private readonly changed = new vscode.EventEmitter<void>()
   readonly onDidChange: Event<void> = this.changed.event
-  /** "loading" until the running server answered; "unavailable" when it could not (an older server). */
   state: FunctionInfo[] | "loading" | "unavailable" = "loading"
   private byName = new Map<string, FunctionInfo>()
 
@@ -126,16 +123,13 @@ class FunctionTree implements TreeDataProvider<Node> {
   }
 }
 
-/** The name a command was given: a name, or the tree node it was run on. */
 const nameOf = (arg: unknown): string | undefined => {
   if (typeof arg === "string") return arg
   if (typeof arg === "object" && arg !== null && "fn" in arg) return (arg as { fn: FunctionInfo }).fn.name
 }
 
-/** The Functions view, its search and the documentation pages. */
 export function registerFunctions(context: ExtensionContext, store: FunctionStore): Disposable[] {
   const { globalState } = context
-  // favorites follow the user to other machines with Settings Sync
   globalState.setKeysForSync([FAVORITES_KEY])
   const favorites = () => globalState.get<string[]>(FAVORITES_KEY, [])
   const tree = new FunctionTree(store, favorites)
@@ -157,7 +151,6 @@ export function registerFunctions(context: ExtensionContext, store: FunctionStor
     try {
       await vscode.commands.executeCommand("markdown.showPreview", uri)
     } catch {
-      // the built-in Markdown extension is disabled: the source of the page then
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri), { preview: true })
     }
   }

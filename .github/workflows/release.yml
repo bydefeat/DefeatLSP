@@ -1,7 +1,5 @@
 name: Release
 
-# Every push to main whose package.json version has no v<version> tag yet is released: tested,
-# built, tagged with a GitHub release (notes from CHANGELOG.md), then published.
 on:
   push:
     branches: [main]
@@ -9,7 +7,6 @@ on:
 
 permissions:
   contents: write
-  # Marketplace trusted publishing (OIDC)
   id-token: write
 
 concurrency:
@@ -46,7 +43,6 @@ jobs:
           new=true
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1 && new=false
           echo "new=$new" >> "$GITHUB_OUTPUT"
-          # the Marketplace is published on its own: a version tagged before publishing worked is published later
           id="$(node -p 'const p = require("./vscode/package.json"); p.publisher + "." + p.name')"
           shown=$(npx -y @vscode/vsce show "$id" --json 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log((JSON.parse(s).versions ?? []).map((v) => v.version).join(" ")) } catch { console.log("") } })')
           publish=true

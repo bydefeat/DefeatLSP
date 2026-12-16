@@ -31,7 +31,6 @@ interface Message {
   params?: any
 }
 
-/** The features a client can turn off; workspaceDiagnostics is off unless turned on. */
 const DEFAULT_FEATURES = {
   diagnostics: true,
   completion: true,
@@ -46,20 +45,16 @@ const DEFAULT_FEATURES = {
 }
 type Features = typeof DEFAULT_FEATURES
 
-/** The commands the server runs (workspace/executeCommand). Client-only ones are not listed. */
 const RELOAD = "defeatscript.reloadExtensions"
 
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
 let features: Features = { ...DEFAULT_FEATURES }
-// false (the VSCode extension's value in an untrusted workspace): no extension is ever loaded, as loading
-// one runs its code. Only initialize sets it; a configuration change cannot turn it back on
 let trusted = true
 let shutdown = false
 let root = process.cwd()
 let folders: string[] = []
 const requested = new Set<string>()
-// the extensions the settings list now: what a reload loads
 let listed: string[] = []
 let canWatch = false
 let watching = false
@@ -71,10 +66,8 @@ const send = (msg: object) => {
   process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`)
 }
 
-/** Writes to the client's output panel: 1 error, 2 warning, 3 info. */
 const log = (type: 1 | 2 | 3, message: string) => send({ method: "window/logMessage", params: { type, message } })
 
-/** The problems of a document, as the features turned on ask. */
 const check = (d: Doc) => (features.diagnostics ? diagnostics(d, allowUnsafe, { variables: features.variables }) : [])
 
 const publish = (uri: string) => {
@@ -88,10 +81,6 @@ const publish = (uri: string) => {
   send({ method: "textDocument/publishDiagnostics", params: { uri, diagnostics: list } })
 }
 
-// -------------------------------------------------------------------------------------------------------
-// workspace diagnostics: files that are not open, read from disk
-
-/** The files not open whose diagnostics were published from disk. */
 const fromDisk = new Set<string>()
 let scans = 0
 
@@ -104,7 +93,6 @@ const isOpen = (path: string) =>
     }
   })
 
-/** Checks a file's text from disk and publishes; a file without DefeatScript publishes only to clear. */
 const checkFile = (path: string, text: string) => {
   const uri = pathToFileURL(path).href
   const d = doc(uri, text)
@@ -127,10 +115,6 @@ const clearDisk = () => {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve))
 
-/**
- * Checks every source file of the workspace folders that is not open, one at a time and yielding between
- * them, so requests are answered during a scan. A newer scan (a setting changed) stops an older one.
- */
 async function scanWorkspace() {
   const scan = ++scans
   if (!features.workspaceDiagnostics) return clearDisk()
@@ -142,7 +126,6 @@ async function scanWorkspace() {
   }
 }
 
-/** Checks one file of the workspace again (it changed on disk, or was closed). */
 async function recheck(path: string) {
   const folder = folders.find((f) => path.startsWith(f))
   if (!features.workspaceDiagnostics || !folder || isOpen(path) || !scanned(path, folder)) return
@@ -158,7 +141,6 @@ const forget = (uri: string) => {
   send({ method: "textDocument/publishDiagnostics", params: { uri, diagnostics: [] } })
 }
 
-/** Asks the client to send workspace/didChangeWatchedFiles for source files, when it can be asked. */
 const watch = () => {
   if (watching || !canWatch || !initialized) return
   watching = true
@@ -177,16 +159,11 @@ const watch = () => {
   })
 }
 
-/** Publishes every open document again, and the workspace when it is checked. */
 const republish = () => {
   for (const uri of docs.keys()) publish(uri)
   if (features.workspaceDiagnostics) void scanWorkspace()
 }
 
-// -------------------------------------------------------------------------------------------------------
-// settings and extensions
-
-/** Features from a settings object: a missing or invalid `features` means every default. */
 const featuresOf = (value: unknown): Features => {
   const next = { ...DEFAULT_FEATURES }
   if (typeof value === "object" && value !== null)
@@ -199,10 +176,6 @@ const featuresOf = (value: unknown): Features => {
 
 let refused = false
 
-/**
- * Loads the extensions not loaded yet and republishes. A module stays loaded once imported: removing an
- * entry from the list takes a reload (defeatscript.reloadExtensions) or a server restart.
- */
 const useExtensions = (extensions: unknown) => {
   if (!Array.isArray(extensions)) return
   if (!trusted) {
@@ -219,24 +192,17 @@ const useExtensions = (extensions: unknown) => {
   loadExtensions(fresh, root)
     .then(({ loaded, failed }) => {
       for (const f of failed) {
-        // a module that could not be loaded is tried again when the setting changes (after a fix or an install)
         if (!loaded.includes(f.specifier)) requested.delete(f.specifier)
         log(2, `DefeatScript: could not load extension ${f.specifier}: ${f.error}`)
       }
-      // publish does not throw: one document that cannot be checked does not stop the others
       if (loaded.length) republish()
     })
-    // nothing above should throw; if it does, it is logged rather than an unhandled rejection ending the process
     .catch((e: unknown) => {
       for (const x of fresh) requested.delete(x)
       log(1, `DefeatScript: loading extensions failed: ${e}`)
     })
 }
 
-/**
- * Forgets every extension function and imports the listed extensions again, their files read anew (the
- * module cache is bypassed for each extension's entry file), then republishes.
- */
 async function reloadExtensions() {
   if (!trusted) {
     log(2, "DefeatScript: extensions are not loaded in an untrusted workspace")
@@ -263,9 +229,6 @@ const pathOf = (uri: unknown): string | undefined => {
     return undefined
   }
 }
-
-// -------------------------------------------------------------------------------------------------------
-// messages
 
 const at = (p: any, fn: (d: Doc, pos: any) => unknown) => {
   const d = docs.get(p.textDocument.uri)
@@ -321,8 +284,6 @@ const requests: Record<string, (p: any) => unknown> = {
   "textDocument/codeAction": (p) =>
     features.quickFixes ? withDoc(p, (d) => codeActions(d, p?.context?.diagnostics ?? [], p?.context?.only)) : [],
   "textDocument/foldingRange": (p) => (features.folding ? withDoc(p, foldingRanges) : []),
-  // only for .ds files: an editor shows one provider's tokens per document, and in TS/JS that is the
-  // TypeScript extension's (code: strings keep the injection grammar's colours)
   "textDocument/semanticTokens/full": (p) =>
     features.semanticTokens ? withDoc(p, (d) => (d.script ? null : semanticTokens(d))) : null,
   "textDocument/semanticTokens/range": (p) =>
@@ -331,7 +292,6 @@ const requests: Record<string, (p: any) => unknown> = {
   "textDocument/colorPresentation": (p) =>
     features.colors ? withDoc(p, (d) => colorPresentations(d, p.color, p.range)) : [],
   "textDocument/documentSymbol": (p) => withDoc(p, documentSymbols),
-  // null makes VSCode's client refuse the rename; the default behaviour lets the next provider (TypeScript's) try
   "textDocument/prepareRename": (p) => at(p, prepareRename) ?? (defaultRename ? { defaultBehavior: true } : null),
   "textDocument/rename": (p) => withDoc(p, (d) => rename(d, p.position, p.newName)),
   "workspace/executeCommand": (p) => {
@@ -347,13 +307,11 @@ const notifications: Record<string, (p: any) => void> = {
     if (features.workspaceDiagnostics) void scanWorkspace()
   },
   exit: () => process.exit(shutdown ? 0 : 1),
-  // VSCode sends the "defeatscript" section when it changes (synchronize.configurationSection)
   "workspace/didChangeConfiguration": (p) => {
     const settings = p?.settings?.defeatscript
     if (!settings || typeof settings !== "object") return
     const before = { allowUnsafe, features }
     if (typeof settings.allowUnsafe === "boolean") allowUnsafe = settings.allowUnsafe
-    // no features: every default again
     features = featuresOf(settings.features)
     const changed = (k: keyof Features) => before.features[k] !== features[k]
     if (before.allowUnsafe !== allowUnsafe || changed("diagnostics") || changed("variables")) {
@@ -376,7 +334,6 @@ const notifications: Record<string, (p: any) => void> = {
     for (const change of p?.changes ?? []) {
       const path = pathOf(change?.uri)
       if (!path) continue
-      // 3: deleted
       if (change.type === 3) forget(change.uri)
       else void recheck(path)
     }
@@ -395,7 +352,6 @@ const notifications: Record<string, (p: any) => void> = {
   "textDocument/didClose": ({ textDocument: t }) => {
     docs.delete(t.uri)
     publish(t.uri)
-    // checked from disk again, as the workspace's other files are
     const path = pathOf(t.uri)
     if (path && features.workspaceDiagnostics) void recheck(path)
   },

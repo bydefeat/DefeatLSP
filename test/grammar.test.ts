@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 
-// the injection's begin patterns are Oniguruma regexes, and these ones read the same in JavaScript
 const grammar = JSON.parse(
   readFileSync(new URL("../vscode/syntaxes/injection.tmLanguage.json", import.meta.url), "utf8"),
 )
@@ -23,7 +22,6 @@ const base = JSON.parse(
 ) as { patterns: Rule[]; repository: Record<string, Rule> }
 const injection = grammar as { repository: Record<string, Rule> }
 
-/** Every begin/end rule an embedding can enter, through includes of either grammar. */
 function regionsIn(rule: Rule, own: Record<string, Rule>, seen = new Set<Rule>()): Rule[] {
   if (seen.has(rule)) return []
   seen.add(rule)
@@ -40,7 +38,6 @@ function regionsIn(rule: Rule, own: Record<string, Rule>, seen = new Set<Rule>()
 }
 
 test("an unclosed $c[ or [ in a code string ends at the string's closing quote", () => {
-  // a nested rule whose end cannot match at the quote keeps the string open: the rest of the file is a comment
   for (const [name, quote] of [
     ["double", '"'],
     ["single", "'"],
@@ -52,9 +49,7 @@ test("an unclosed $c[ or [ in a code string ends at the string's closing quote",
       expect([name, r.begin, new RegExp(r.end as string).exec(quote)?.index]).toEqual([name, r.begin, 0])
     }
   }
-  // and a plain .ds file still has its comment rule
   expect(base.repository.comment?.end).toBe("\\]")
-  // the embeddings use the rest of source.defeatscript#code as it is
   const rest = (base.repository.code?.patterns ?? []).map((p) => p.include).filter((x) => x !== "#comment")
   for (const name of ["double", "single", "template"])
     expect(injection.repository[name]?.patterns?.slice(1).map((p) => p.include)).toEqual(

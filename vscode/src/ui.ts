@@ -8,13 +8,11 @@ import { FunctionStore, registerFunctions } from "./functions"
 import { type CodeRange, codeRanges, rangeAt, toggleComment } from "./scan"
 
 const SCRIPT_LANGUAGES = new Set(["typescript", "javascript", "typescriptreact", "javascriptreact"])
-/** Past this size a TS/JS file is not scanned for code: strings on every cursor move. */
 const MAX_SCAN = 1_000_000
 
 const t = (message: string, ...args: (string | number)[]) => vscode.l10n.t(message, ...args)
 
 const scans = new WeakMap<TextDocument, { version: number; ranges: CodeRange[] }>()
-/** The `code:` strings of a TS/JS document, scanned once per version. */
 function rangesOf(doc: TextDocument): CodeRange[] {
   if (!SCRIPT_LANGUAGES.has(doc.languageId)) return []
   const cached = scans.get(doc)
@@ -27,7 +25,6 @@ function rangesOf(doc: TextDocument): CodeRange[] {
 
 const hasScript = (doc: TextDocument) => doc.languageId === "defeatscript" || rangesOf(doc).length > 0
 
-/** Keeps the `defeatscript.inCode` context key: the cursor is in a `code:` string of a TS/JS file. */
 function trackInCode(): Disposable[] {
   let last: boolean | undefined
   const update = (editor: TextEditor | undefined = vscode.window.activeTextEditor) => {
@@ -44,7 +41,6 @@ function trackInCode(): Disposable[] {
   ]
 }
 
-/** `$c[ ... ]` around, or off, the code at each cursor; in .ds files and outside code, the block comment. */
 async function toggle(editor: TextEditor) {
   const doc = editor.document
   const edits =
@@ -61,7 +57,6 @@ async function toggle(editor: TextEditor) {
   })
 }
 
-/** Turns on `defeatscript.allowUnsafe`: for the workspace when it is trusted, else for the user. */
 async function allowUnsafe() {
   const config = vscode.workspace.getConfiguration("defeatscript")
   if (vscode.workspace.isTrusted && vscode.workspace.workspaceFolders?.length) {
@@ -81,7 +76,6 @@ async function allowUnsafe() {
     void vscode.window.showWarningMessage(t("A workspace setting still sets defeatscript.allowUnsafe to false."))
 }
 
-/** The status bar item: the server's state, the number of functions, a click opens the output. */
 function statusBar(client: LanguageClient, store: FunctionStore): Disposable[] {
   const item = vscode.window.createStatusBarItem("defeatscript.status", vscode.StatusBarAlignment.Right, 100)
   item.name = "DefeatScript"
@@ -110,10 +104,6 @@ function statusBar(client: LanguageClient, store: FunctionStore): Disposable[] {
   return [item, client.onDidChangeState(render), store.onDidChange(render)]
 }
 
-/**
- * Commands the server may also offer (as executeCommandProvider commands, which the language client then
- * registers itself): ours is only registered while the running server does not, so the two never clash.
- */
 function clientCommands(client: LanguageClient, own: Record<string, (...args: any[]) => unknown>): Disposable[] {
   const registered = new Map<string, Disposable>()
   const sync = () => {
@@ -167,7 +157,6 @@ function richPresence(log: (message: string) => void): Disposable[] {
     let activity: Activity | null = null
     if (doc && hasScript(doc)) {
       activity = { details: t("Editing a DefeatScript file"), timestamps: { start } }
-      // the file name is only ever sent when the user asked for it
       if (config.get("showFileName") === true) activity.state = basename(doc.fileName)
     }
     void rpc.setActivity(activity)
@@ -180,7 +169,6 @@ function richPresence(log: (message: string) => void): Disposable[] {
   ]
 }
 
-/** Everything around the language client: commands, status bar, Functions view, comments, Rich Presence. */
 export function registerUi(context: ExtensionContext, client: LanguageClient) {
   const log = (message: string) => client.outputChannel.appendLine(message)
   const store = new FunctionStore(client, log)

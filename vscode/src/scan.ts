@@ -1,11 +1,3 @@
-/**
- * A light, approximate scan of a TS/JS document for the DefeatScript in it: the string literals that are the
- * value of a `code` key in an object literal (`{ code: "..." }`, `{ name, "code": '...' }`). Comments and
- * strings are skipped so `code:` in them does not count; regexes and `${}` nesting are not followed. The
- * language server has the exact scan; this one only drives editor commands (the comment toggle).
- */
-
-/** The text of a literal between its quotes: `start` after the opening quote, `end` at the closing one. */
 export interface CodeRange {
   start: number
   end: number
@@ -25,7 +17,6 @@ const blockEnd = (text: string, i: number) => {
   return end < 0 ? text.length : end + 2
 }
 
-/** The index of the closing quote of the literal opening at i (or where an unclosed one stops). */
 export function stringEnd(text: string, i: number): number {
   const quote = text[i]
   for (let k = i + 1; k < text.length; k++) {
@@ -49,9 +40,7 @@ const skipTrivia = (text: string, i: number) => {
 
 export function codeRanges(text: string): CodeRange[] {
   const out: CodeRange[] = []
-  // the last token: a punctuation character, or "value" for a word, number or literal
   let prev = ";"
-  // a key preceded by { or , and followed by ':' and a literal: the literal is code
   const atKey = (end: number) => {
     if (prev !== "{" && prev !== ",") return
     let j = skipTrivia(text, end)
@@ -60,7 +49,6 @@ export function codeRanges(text: string): CodeRange[] {
     const quote = text[j]
     if (quote !== '"' && quote !== "'" && quote !== "`") return
     const close = stringEnd(text, j)
-    // a template with ${} is not checked by the server either
     if (quote === "`" && text.slice(j, close).includes("${")) return
     out.push({ start: j + 1, end: close })
   }
@@ -89,7 +77,6 @@ export function codeRanges(text: string): CodeRange[] {
   return out
 }
 
-/** The code range holding offset (its quotes count as outside). */
 export const rangeAt = (ranges: CodeRange[], offset: number) => ranges.find((r) => offset >= r.start && offset <= r.end)
 
 export interface Edit {
@@ -98,7 +85,6 @@ export interface Edit {
   text: string
 }
 
-/** Whether `s` is one `$c[...]` comment: the `]` closing its `$c[` is its last character. */
 export function isComment(s: string): boolean {
   if (!s.startsWith("$c[") || !s.endsWith("]")) return false
   let depth = 0
@@ -118,11 +104,6 @@ const uncomment = (s: string) => {
   return inner
 }
 
-/**
- * The edits that comment out, or back in, the code at each selection: an empty selection takes its line, a
- * selection on one line itself, one across lines each of its whole lines; all clipped to the code range they are in
- * and trimmed. When every part is already one `$c[ ... ]` they are unwrapped, otherwise all are wrapped.
- */
 export function toggleComment(text: string, ranges: CodeRange[], selections: { start: number; end: number }[]): Edit[] {
   const spans = new Map<number, [number, number]>()
   const add = (r: CodeRange, a: number, b: number) => {
@@ -142,7 +123,6 @@ export function toggleComment(text: string, ranges: CodeRange[], selections: { s
     else for (let a = first; a < Math.min(sel.end, r.end); a = lineEnd(text, a) + 1) add(r, a, lineEnd(text, a))
   }
   const parts = [...spans.values()].sort((x, y) => x[0] - y[0])
-  // overlapping parts (two cursors on one line, a selection inside another) are edited once
   const kept: [number, number][] = []
   for (const p of parts) if (!kept.length || p[0] >= (kept.at(-1) as [number, number])[1]) kept.push(p)
   const unwrap = kept.length > 0 && kept.every(([a, b]) => isComment(text.slice(a, b)))

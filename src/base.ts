@@ -30,36 +30,28 @@ export interface Doc {
   script: boolean
 }
 
-/** A string literal of TS/JS next to a `code:` key: its cooked value and where its text is in the document. */
 export interface Literal {
   value: string
-  /** document offsets of the text between the quotes */
   start: number
   end: number
 }
 
 export interface Region {
   source: string
-  /** for each offset of source (and one past its end), the document offset it comes from */
   map: number[]
-  /** in TS/JS, the `type:` and `name:` string literals of the object literal holding the `code:` key */
   type?: Literal
   name?: Literal
-  /** in TS/JS, the document offsets of that object literal's braces */
   object?: { start: number; end: number }
 }
 
 export interface Meta {
   fn: FunctionDef
   module: string
-  /** set when the function comes from an extension: the file it was loaded from */
   file?: string
-  /** true for the stdlib and the built-in Discord modules */
   builtin?: boolean
 }
 
 const modules = [...stdlib, ...builtinModules]
-/** The functions the checker, completion and hover know: built-ins and loaded extensions. */
 export let registry = new Registry(...modules)
 export const meta = new Map<string, Meta>()
 const builtins = () => {
@@ -67,7 +59,6 @@ const builtins = () => {
 }
 builtins()
 
-/** Forgets every extension function: the registry and the metadata hold the built-ins again. */
 export function resetFunctions(): void {
   registry = new Registry(...modules)
   meta.clear()
@@ -76,7 +67,6 @@ export function resetFunctions(): void {
 
 type Source = { name?: string; functions: FunctionDef[]; file?: string }
 
-/** What went wrong, for a log: anything can be thrown, even a value whose toString throws. */
 export const messageOf = (e: unknown): string => {
   try {
     return e instanceof Error ? String(e.message) : String(e)
@@ -89,17 +79,11 @@ const KINDS = new Set<string>(Object.keys(arg))
 const TIERS = new Set<unknown>(["safe", "unsafe", "admin"])
 const NAME = /^\$[A-Za-z_][A-Za-z0-9_]*$/
 
-/** What an export offers as a function: an object with a `$name`. Its shape is checked by copyDef. */
 const looksLikeDef = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && typeof (v as { name?: unknown }).name === "string"
     ? (v as { name: string }).name.startsWith("$")
     : false
 
-/**
- * A checked, frozen copy of a function an extension offers, or an error saying what is wrong with it. The
- * checker, completion and hover only ever see the copy: each property is read once, so a getter that throws
- * or changes its answer later, or an `args` that is not a list of arguments, cannot break them.
- */
 function copyDef(v: Record<string, unknown>): FunctionDef {
   const { name, run, description, tier, ignoreArgs, brackets, args } = v
   if (typeof name !== "string" || !NAME.test(name)) throw new Error("a function name must look like $name")
@@ -139,7 +123,6 @@ function copyDef(v: Record<string, unknown>): FunctionDef {
   })
 }
 
-/** Checked copies of the functions in list; what is wrong with the others is added to skipped. */
 const defsOf = (list: unknown, skipped: string[]): FunctionDef[] => {
   const fns: FunctionDef[] = []
   for (const v of [...(list as unknown[])]) {
@@ -149,7 +132,6 @@ const defsOf = (list: unknown, skipped: string[]): FunctionDef[] => {
       name = typeof v.name === "string" ? v.name : name
       fns.push(copyDef(v))
     } catch (e) {
-      // a getter that throws says nothing of where it is
       const why = messageOf(e)
       skipped.push(why.startsWith(`${name}: `) ? why : `${name}: ${why}`)
     }
@@ -157,11 +139,6 @@ const defsOf = (list: unknown, skipped: string[]): FunctionDef[] => {
   return fns
 }
 
-/**
- * The function lists a module's export offers: an extension or module, an array of functions, or one
- * function. A function with a bad shape is left out and said in skipped; one bad function never hides the
- * others.
- */
 const sourcesOf = (name: string, value: unknown, skipped: string[]): Source[] => {
   if (Array.isArray(value)) {
     const fns = defsOf(value, skipped)
@@ -178,12 +155,6 @@ const sourcesOf = (name: string, value: unknown, skipped: string[]): Source[] =>
   return fns.length ? [{ name: typeof own === "string" ? own : name, functions: fns }] : []
 }
 
-/**
- * Adds functions to the registry the checker, completion and hover use; later ones replace earlier ones.
- * Each is checked and copied first, and one with a bad shape is left out. The list is settled first (one
- * function per name, the last), then applied in one step, so a repeated name never removes a built-in
- * without putting something back. Returns how many names were set.
- */
 export function useFunctions(...sources: Source[]): number {
   const latest = new Map<string, Meta>()
   for (const src of sources)
@@ -198,7 +169,6 @@ let reloads = 0
 
 const CONDITIONS = ["import", "node", "module", "default"]
 
-/** The target of a package.json "exports" entry under the conditions import() uses. */
 const pick = (v: unknown): string | undefined => {
   if (typeof v === "string") return v
   if (Array.isArray(v)) {
@@ -219,11 +189,6 @@ const pick = (v: unknown): string | undefined => {
 
 const INDEX = ["index.js", "index.mjs", "index.cjs"]
 
-/**
- * The file a "main" (or "module") path names, found the way require() finds one, as import() does not: the
- * path itself, with .js, .mjs or .cjs added, or a folder's index file. `"main": "lib/index"` and `"main":
- * "lib"` are valid packages.
- */
 async function fileOf(path: string): Promise<string | undefined> {
   const { stat } = await import("node:fs/promises")
   const { join } = await import("node:path")
@@ -231,7 +196,6 @@ async function fileOf(path: string): Promise<string | undefined> {
   for (const c of candidates) if ((await stat(c).catch(() => undefined))?.isFile()) return c
 }
 
-/** The file a package directory exports at `sub` ("." or "./x"), read from its package.json. */
 async function entryOf(dir: string, sub: string): Promise<string> {
   const { existsSync, readFileSync } = await import("node:fs")
   const { join } = await import("node:path")
@@ -244,7 +208,6 @@ async function entryOf(dir: string, sub: string): Promise<string> {
   }
   const exp = pkg.exports
   if (exp === undefined) {
-    // no "exports": resolved like CommonJS, "module" first (the ESM build), then "main", then index.js
     if (sub !== ".") return (await fileOf(join(dir, sub))) ?? join(dir, sub)
     for (const field of [pkg.module, pkg.main]) {
       const found = typeof field === "string" && field ? await fileOf(join(dir, field)) : undefined
@@ -271,10 +234,6 @@ async function entryOf(dir: string, sub: string): Promise<string> {
   return join(dir, target)
 }
 
-/**
- * Resolves a package from root as import() would, with the "import" condition: require.resolve only knows
- * "require" and "default", so it cannot find ESM-only packages.
- */
 async function resolveImport(specifier: string, root: string): Promise<string> {
   const { existsSync } = await import("node:fs")
   const { dirname, join } = await import("node:path")
@@ -288,14 +247,6 @@ async function resolveImport(specifier: string, root: string): Promise<string> {
   }
 }
 
-/**
- * Loads the functions of extensions (DefeatDB, DefeatCanvas, a bot's own module) so they are checked,
- * completed and documented like built-ins. Each entry is a package name or a path, resolved from root.
- *
- * From each module it takes every export that is an extension, a module or an array of functions. An
- * export named `definitions` that is a function is called to get one: packages whose extension is made by
- * a factory with side effects (opening a database) export it so tools get the functions without them.
- */
 export async function loadExtensions(
   specifiers: string[],
   root: string,
@@ -313,7 +264,6 @@ export async function loadExtensions(
       let path: string
       if (specifier.startsWith(".") || isAbsolute(specifier)) {
         path = resolve(root, specifier)
-        // a folder is a package: its package.json says which file to load
         if ((await stat(path).catch(() => undefined))?.isDirectory()) path = await entryOf(path, ".")
       } else
         try {
@@ -321,15 +271,11 @@ export async function loadExtensions(
         } catch {
           path = await resolveImport(specifier, root)
         }
-      // read the file again rather than answer from a module cache: Node keys its ESM cache by URL (a new
-      // query is a new module), Bun and Node's CommonJS loader by path in require.cache
       if (options.fresh) delete require.cache[path]
       const url = pathToFileURL(path).href + (options.fresh ? `?reload=${++reloads}` : "")
       const mod = (await import(url)) as Record<string, unknown>
       const sources: Source[] = []
       const broken: string[] = []
-      // one export that throws (a getter, a definitions() that needs config) must not hide the others
-      // and neither must one function with a bad shape (args that are not a list): it is skipped and said
       for (const key of Object.keys(mod)) {
         const skipped: string[] = []
         try {
@@ -343,7 +289,6 @@ export async function loadExtensions(
       }
       if (!sources.length)
         throw new Error(broken.length ? `no usable export (${broken.join("; ")})` : "exports no DefeatScript functions")
-      // everything from this module is applied together, after it has all been read
       useFunctions(...sources)
       loaded.push(specifier)
       if (broken.length) failed.push({ specifier, error: `some exports were skipped: ${broken.join("; ")}` })
@@ -365,7 +310,6 @@ const JS_ESCAPE = /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{([\da-fA-F]+)\}|\r\
 const WORD = /[\p{ID_Start}$_\\][\p{ID_Continue}$\\]*/uy
 const NUMBER = /\d[\w.]*/y
 const SPACE = /\s/
-// a "/" after these starts a regex; after a value (a name, a number, ")", "]") it divides
 const BEFORE_REGEX = new Set([
   "return",
   "typeof",
@@ -383,14 +327,12 @@ const BEFORE_REGEX = new Set([
   "await",
 ])
 
-/** The cooked text of the string or template literal opening at `start` (its quote), or undefined. */
 function literal(text: string, start: number): Region | undefined {
   const quote = text[start]
   let i = start + 1
   let source = ""
   const map: number[] = []
   while (i < text.length && text[i] !== quote) {
-    // a template with ${} is only known at run time; a string ends at a line break
     if (quote === "`" ? text.startsWith("${", i) : text[i] === "\n" || text[i] === "\r") return undefined
     if (text[i] === "\\") {
       JS_ESCAPE.lastIndex = i
@@ -404,7 +346,6 @@ function literal(text: string, start: number): Region | undefined {
       i = e ? JS_ESCAPE.lastIndex : i + 1
       continue
     }
-    // JavaScript reads a line break in a template as \n, whether the file has \r\n, \r or \n
     if (text[i] === "\r") {
       map.push(i)
       source += "\n"
@@ -420,7 +361,6 @@ function literal(text: string, start: number): Region | undefined {
   return { source, map }
 }
 
-/** The index after the whitespace and comments from i. */
 function skipTrivia(text: string, i: number): number {
   for (;;) {
     if (SPACE.test(text[i] ?? "")) i++
@@ -430,7 +370,6 @@ function skipTrivia(text: string, i: number): number {
   }
 }
 
-/** The index after re matched at i, or -1. */
 const matchAt = (re: RegExp, text: string, i: number) => {
   re.lastIndex = i
   return re.exec(text) ? re.lastIndex : -1
@@ -447,7 +386,6 @@ const blockEnd = (text: string, i: number) => {
   return end < 0 ? text.length : end + 2
 }
 
-/** The index after the string literal opening at i, or the line break it runs into. */
 function stringEnd(text: string, i: number): number {
   const quote = text[i]
   for (i++; i < text.length; i++) {
@@ -459,7 +397,6 @@ function stringEnd(text: string, i: number): number {
   return i
 }
 
-/** The index after the regex literal opening at i, or the line break it runs into. */
 function regexEnd(text: string, i: number): number {
   let inClass = false
   for (i++; i < text.length; i++) {
@@ -473,12 +410,6 @@ function regexEnd(text: string, i: number): number {
   return i
 }
 
-/**
- * The DefeatScript code of a document: all of a .ds file, or in TS/JS the string and template literals that
- * are the value of a `code` key in an object literal (`{ code: "..." }`, `{ name, "code": '...' }`). The
- * scan follows the JavaScript around them: comments, strings, regexes and whole template literals (with the
- * code in their `${}`) are skipped, so `code:` inside them, or `cond ? code : "..."`, is not a script.
- */
 export function regions(d: Doc): Region[] {
   const key = `${d.script ? "s" : "d"}${d.text}`
   const hit = scans.find((x) => x.key === key)
@@ -489,10 +420,8 @@ export function regions(d: Doc): Region[] {
   return found
 }
 
-// the last documents scanned: every request asks for the regions of its document, often several times
 const scans: { key: string; regions: Region[] }[] = []
 
-/** The keys of an object literal being read: the `code:` regions in it, its `type:` and `name:` strings. */
 interface Frame {
   start: number
   code: Region[]
@@ -504,15 +433,10 @@ function scan(d: Doc): Region[] {
   const text = d.text
   if (!d.script) return [{ source: text, map: Array.from({ length: text.length + 1 }, (_, i) => i) }]
   const out: Region[] = []
-  // for each open ${ of a template, the { opened in it and not closed yet
   const open: number[] = []
-  // the braces open now, innermost last: the keys read in each
   const frames: Frame[] = []
-  // the last token: a punctuation character, a keyword after which a regex may come, or "value"
   let prev = ";"
   let i = text.startsWith("#!") ? lineEnd(text, 0) : 0
-  // a key preceded by { or , and followed by ':' and a literal: the literal of `code` is code, those of
-  // `type` and `name` describe it
   const atKey = (key: string, end: number) => {
     if (prev !== "{" && prev !== ",") return
     let j = skipTrivia(text, end)
@@ -537,7 +461,6 @@ function scan(d: Doc): Region[] {
       r.object = { start: frame.start, end }
     }
   }
-  // the text of a template from i (after its ` or the } closing a ${), up to its end or its next ${
   const template = (i: number) => {
     for (; i < text.length; i++) {
       const c = text[i]
@@ -598,8 +521,6 @@ function scan(d: Doc): Region[] {
   return out
 }
 
-// LSP line terminators are \n, \r\n and \r. The starts of the last text are kept: every diagnostic asks for
-// two positions, and rebuilding the table each time made one pass quadratic in the file size
 let cached: { text: string; starts: number[] } | undefined
 const lineStarts = (text: string): number[] => {
   if (cached?.text === text) return cached.starts
@@ -613,7 +534,6 @@ const lineStarts = (text: string): number[] => {
   return starts
 }
 
-/** The line holding offset: the last line start at or before it. */
 const lineOf = (starts: number[], offset: number) => {
   let lo = 0
   let hi = starts.length - 1
@@ -691,10 +611,8 @@ export const argAt = (fn: FunctionDef, index: number) => {
   return args[Math.min(index, args.length - 1)]
 }
 
-// the last sources parsed, with their tree or the error parsing them: every feature walks the same tree
 const parses = new Map<string, { ast: Part[] } | { error: unknown }>()
 
-/** parse(source), answered from a cache of the last sources; throws as parse does. */
 export function parseSource(source: string): Part[] {
   let hit = parses.get(source)
   if (!hit) {
@@ -710,7 +628,6 @@ export function parseSource(source: string): Part[] {
   return hit.ast
 }
 
-/** The tree of a region's source, or undefined when it does not parse (an unclosed `[`). */
 export const astOf = (source: string): Part[] | undefined => {
   try {
     return parseSource(source)
@@ -719,16 +636,11 @@ export const astOf = (source: string): Part[] | undefined => {
   }
 }
 
-/** Where the pieces of a call are in its source: `$`, its `!`/`#` flags, its name, brackets and arguments. */
 export interface Layout {
-  /** the `$` and the flags after it */
   prefix: Span
-  /** the name without its `$` */
   name: Span
-  /** offsets of `[` and `]`, when the call has brackets */
   open?: number
   close?: number
-  /** the text of each argument, between its separators */
   args: Span[]
 }
 
@@ -739,7 +651,6 @@ export function layout(call: Call): Layout {
   const prefix = { start, end: nameStart }
   const name = { start: nameStart, end: nameEnd }
   if (call.args === null) return { prefix, name, args: [] }
-  // an argument ends where its last part does, at the ; or ] after it; an empty one has no parts
   const args: Span[] = []
   let at = nameEnd + 1
   for (const parts of call.args) {
@@ -750,10 +661,6 @@ export function layout(call: Call): Layout {
   return { prefix, name, open: nameEnd, close: call.args.length ? at - 1 : nameEnd + 1, args }
 }
 
-/**
- * Visits every call, outer before inner, with the call it is an argument of. When visit returns false
- * the call's arguments are not visited.
- */
 export function walk(parts: readonly Part[], visit: (call: Call, parent: Call | undefined) => boolean | undefined) {
   const go = (list: readonly Part[], parent: Call | undefined) => {
     for (const p of list) if (p.kind === "call" && visit(p, parent) !== false) for (const a of p.args ?? []) go(a, p)
@@ -761,11 +668,9 @@ export function walk(parts: readonly Part[], visit: (call: Call, parent: Call | 
   go(parts, undefined)
 }
 
-/** The text of an argument that holds no call, or undefined. */
 export const staticText = (parts: readonly Part[]): string | undefined =>
   parts.every((p) => p.kind === "text") ? parts.map((p) => (p.kind === "text" ? p.value : "")).join("") : undefined
 
-/** The calls containing offset, outermost first. */
 export function callsAt(ast: readonly Part[], offset: number): Call[] {
   const out: Call[] = []
   walk(ast, (c) => {
@@ -776,7 +681,6 @@ export function callsAt(ast: readonly Part[], offset: number): Call[] {
   return out
 }
 
-/** The region holding a document offset and the offset in its source. */
 export function regionAt(d: Doc, target: number): { r: Region; off: number } | undefined {
   for (const r of regions(d)) {
     if (target < (r.map[0] as number) || target > (r.map[r.map.length - 1] as number)) continue
@@ -784,14 +688,9 @@ export function regionAt(d: Doc, target: number): { r: Region; off: number } | u
   }
 }
 
-/** Whether the document holds source[start, end) as it is, without escapes: only then can it be edited as text. */
 export const verbatim = (d: Doc, r: Region, start: number, end: number) =>
   d.text.slice(r.map[start], r.map[end]) === r.source.slice(start, end)
 
-/**
- * Text to put in the code: in TS/JS it goes into the string or template literal holding the code, so the
- * literal's quote, backslashes, line breaks and `${` are escaped.
- */
 export function encode(d: Doc, r: Region, text: string): string {
   if (!d.script) return text
   const quote = d.text[r.map[r.map.length - 1] as number]
@@ -801,7 +700,6 @@ export function encode(d: Doc, r: Region, text: string): string {
   return quote ? out.replaceAll(quote, `\\${quote}`) : out
 }
 
-/** Optimal string alignment distance (Damerau–Levenshtein with adjacent swaps), given up past max. */
 export function distance(a: string, b: string, max = Number.POSITIVE_INFINITY): number {
   if (Math.abs(a.length - b.length) > max) return max + 1
   let before: number[] = []
@@ -824,10 +722,6 @@ export function distance(a: string, b: string, max = Number.POSITIVE_INFINITY): 
   return prev[b.length] as number
 }
 
-/**
- * The candidates closest to word, ignoring case, best first: at most `limit`, none further than a third
- * of the word's length (at least 1, at most 3). A candidate that differs only in case comes first.
- */
 export function closest(word: string, candidates: Iterable<string>, limit = 3): string[] {
   if (word.length > 64) return []
   const lower = word.toLowerCase()
@@ -845,18 +739,14 @@ export function closest(word: string, candidates: Iterable<string>, limit = 3): 
 
 export interface Diagnostic {
   range: Range
-  /** 1 error, 2 warning, 3 information, 4 hint */
   severity: 1 | 2 | 3 | 4
   source: "defeatscript"
   message: string
-  /** stable, for quick fixes and filters: see README */
   code: string
   data?: Record<string, unknown>
-  /** 1: unnecessary (shown faded) */
   tags?: number[]
 }
 
-/** The doc range of the document offsets [start, end): for literals outside the code, such as `type:`. */
 export const docRange = (d: Doc, start: number, end: number): Range => ({
   start: positionAt(d.text, start),
   end: positionAt(d.text, end),

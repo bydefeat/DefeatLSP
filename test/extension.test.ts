@@ -1,6 +1,5 @@
 import { expect, mock, test } from "bun:test"
 
-// a stand-in for the parts of VSCode and vscode-languageclient the extension uses
 const state = {
   trusted: false,
   config: { allowUnsafe: true, extensions: ["@bydefeat/defeat.canvas", "./src/functions.js"] } as Record<
@@ -45,7 +44,6 @@ mock.module("vscode-languageclient/node", () => ({
 
 test("an untrusted workspace sends no extensions, even user-level ones, until trust is granted", async () => {
   const { activate } = await import("../vscode/src/extension")
-  // this mock has no window: the UI part fails and is logged, the language client still starts
   const logError = console.error
   console.error = () => {}
   try {
@@ -57,15 +55,12 @@ test("an untrusted workspace sends no extensions, even user-level ones, until tr
     typeof state.options.initializationOptions === "function"
       ? state.options.initializationOptions()
       : state.options.initializationOptions
-  // the server is told it is untrusted, and is sent nothing to load
   expect(init()).toEqual({ allowUnsafe: true, extensions: [], trusted: false })
-  // synchronize.configurationSection would send the section as it is
   expect(state.options.synchronize?.configurationSection).toBeUndefined()
   for (const f of state.onConfig) f({ affectsConfiguration: (s) => s === "defeatscript" })
   expect(state.sent).toEqual([
     ["workspace/didChangeConfiguration", { settings: { defeatscript: { allowUnsafe: true, extensions: [] } } }],
   ])
-  // trust granted: the server starts again, trusted and with the extensions
   state.trusted = true
   for (const f of state.onTrust) f()
   expect(state.restarts).toBe(1)
