@@ -1,4 +1,3 @@
-import { readFile, stat } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   codeActions,
@@ -23,7 +22,17 @@ import {
   tokenModifiers,
   tokenTypes,
 } from "./server"
-import { defeatFile, forgetImports, inside, SOURCE_GLOB, scanned, workspaceFiles } from "./workspace"
+import {
+  commandFoldersOf,
+  defeatFile,
+  forgetImports,
+  inside,
+  MAX_BYTES,
+  readSource,
+  SOURCE_GLOB,
+  scanned,
+  workspaceFiles,
+} from "./workspace"
 
 interface Message {
   id?: number | string
@@ -46,7 +55,6 @@ const DEFAULT_FEATURES = {
 type Features = typeof DEFAULT_FEATURES
 
 const RELOAD = "defeatscript.reloadExtensions"
-const COMMAND_FOLDERS = ["commands"]
 
 const docs = new Map<string, Doc>()
 let allowUnsafe = false
@@ -55,13 +63,11 @@ let trusted = true
 let shutdown = false
 let root = process.cwd()
 let folders: string[] = []
-let commandFolders = COMMAND_FOLDERS
+let commandFolders = commandFoldersOf(undefined)
 const requested = new Set<string>()
 let listed: string[] = []
 let canWatch = false
-let watching = false
 let defaultRename = false
-let initialized = false
 
 const send = (msg: object) => {
   const body = JSON.stringify({ jsonrpc: "2.0", ...msg })
@@ -76,7 +82,7 @@ const active = (d: Doc) => !d.script || defeatFile(pathOf(d.uri), d.text, folder
 
 const live = (uri: unknown) => {
   const d = typeof uri === "string" ? docs.get(uri) : undefined
-  return d && !active(d) ? { ...d, text: "" } : d
+  return d && (d.text.length > MAX_BYTES || !active(d)) ? { ...d, text: "" } : d
 }
 
 const publish = (uri: string) => {
@@ -127,7 +133,6 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 async function scanWorkspace() {
   const scan = ++scans
   if (!features.workspaceDiagnostics) return clearDisk()
-  watch()
   const onLimit = () => log(2, "DefeatScript: workspace diagnostics stopped at 2000 files; the rest are not checked")
   for await (const f of workspaceFiles(folders, { onLimit })) {
     if (scan !== scans || !features.workspaceDiagnostics) return
@@ -136,12 +141,10 @@ async function scanWorkspace() {
   }
 }
 
-async function recheck(path: string) {
+function recheck(path: string) {
   const folder = folders.find((f) => inside(f, path))
   if (!features.workspaceDiagnostics || !folder || isOpen(path) || !scanned(path, folder)) return
-  const size = (await stat(path).catch(() => undefined))?.size
-  const text =
-    size !== undefined && size <= 1024 * 1024 ? await readFile(path, "utf8").catch(() => undefined) : undefined
+  const text = readSource(path)
   if (text === undefined) return forget(pathToFileURL(path).href)
   checkFile(path, text)
 }
@@ -149,24 +152,6 @@ async function recheck(path: string) {
 const forget = (uri: string) => {
   if (!fromDisk.delete(uri)) return
   send({ method: "textDocument/publishDiagnostics", params: { uri, diagnostics: [] } })
-}
-
-const watch = () => {
-  if (watching || !canWatch || !initialized) return
-  watching = true
-  send({
-    id: "defeatscript/watch",
-    method: "client/registerCapability",
-    params: {
-      registrations: [
-        {
-          id: "defeatscript-watched-files",
-          method: "workspace/didChangeWatchedFiles",
-          registerOptions: { watchers: [{ globPattern: SOURCE_GLOB }] },
-        },
-      ],
-    },
-  })
 }
 
 const republish = () => {
@@ -189,7 +174,7 @@ let refused = false
 const roots = () => (folders.length ? folders : [root])
 
 const useCommandFolders = (value: unknown) => {
-  const next = Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : COMMAND_FOLDERS
+  const next = commandFoldersOf(value)
   const changed = next.join("\0") !== commandFolders.join("\0")
   commandFolders = next
   return changed
@@ -322,7 +307,20 @@ const requests: Record<string, (p: any) => unknown> = {
 
 const notifications: Record<string, (p: any) => void> = {
   initialized: () => {
-    initialized = true
+    if (canWatch)
+      send({
+        id: "defeatscript/watch",
+        method: "client/registerCapability",
+        params: {
+          registrations: [
+            {
+              id: "defeatscript-watched-files",
+              method: "workspace/didChangeWatchedFiles",
+              registerOptions: { watchers: [{ globPattern: SOURCE_GLOB }] },
+            },
+          ],
+        },
+      })
     if (features.workspaceDiagnostics) void scanWorkspace()
   },
   exit: () => process.exit(shutdown ? 0 : 1),
@@ -352,16 +350,18 @@ const notifications: Record<string, (p: any) => void> = {
   },
   "workspace/didChangeWatchedFiles": (p) => {
     forgetImports()
+    for (const [uri, d] of docs) if (d.script) publish(uri)
     for (const change of p?.changes ?? []) {
       const path = pathOf(change?.uri)
       if (!path) continue
-      if (change.type === 3) forget(change.uri)
-      else void recheck(path)
+      if (change.type === 3) forget(pathToFileURL(path).href)
+      else recheck(path)
     }
   },
   "textDocument/didOpen": ({ textDocument: t }) => {
     docs.set(t.uri, doc(t.uri, t.text, t.languageId))
-    fromDisk.delete(t.uri)
+    const path = pathOf(t.uri)
+    if (path) fromDisk.delete(pathToFileURL(path).href)
     publish(t.uri)
   },
   "textDocument/didChange": ({ textDocument: t, contentChanges }) => {
@@ -374,7 +374,7 @@ const notifications: Record<string, (p: any) => void> = {
     docs.delete(t.uri)
     publish(t.uri)
     const path = pathOf(t.uri)
-    if (path && features.workspaceDiagnostics) void recheck(path)
+    if (path) recheck(path)
   },
 }
 

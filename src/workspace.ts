@@ -1,16 +1,20 @@
-import { readFileSync } from "node:fs"
-import { readdir, readFile, stat } from "node:fs/promises"
+import { readFileSync, statSync } from "node:fs"
+import { readdir } from "node:fs/promises"
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 
 export const SOURCE_EXTENSIONS = new Set([".ds", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", ".cts"])
 export const SOURCE_GLOB = "**/*.{ds,ts,js,mjs,cjs,tsx,jsx,mts,cts}"
 const SKIPPED = new Set(["node_modules", "dist", "out", "build", "coverage"])
+export const MAX_BYTES = 1024 * 1024
 
 export interface ScanLimits {
   maxFiles?: number
   maxBytes?: number
   onLimit?: () => void
 }
+
+export const commandFoldersOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : ["commands"]
 
 export const skippedFolder = (name: string) => SKIPPED.has(name) || name.startsWith(".")
 
@@ -30,15 +34,16 @@ export function scanned(path: string, root?: string): boolean {
 }
 
 const PACKAGE = /^@bydefeat\/defeatscript(?:\/|$)/
-const IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\r\n]+)["']/g
+const IMPORT = /(?:\bfrom|\bimport|\brequire)\s*(?:\(\s*)?["']([^"'\r\n]+)["']/g
 const MODULE_EXTENSIONS = [".ts", ".js", ".mts", ".mjs", ".cts", ".cjs", ".tsx", ".jsx"]
 const reexports = new Map<string, boolean>()
 
 const importsOf = (text: string) => Array.from(text.matchAll(IMPORT), (m) => m[1] as string)
 
-const read = (path: string) => {
+export function readSource(path: string, maxBytes = MAX_BYTES): string | undefined {
   try {
-    return readFileSync(path, "utf8")
+    const s = statSync(path)
+    return s.isFile() && s.size <= maxBytes ? readFileSync(path, "utf8") : undefined
   } catch {
     return undefined
   }
@@ -49,13 +54,12 @@ function reexporter(base: string): boolean {
   if (hit !== undefined) return hit
   const stem = base.replace(/\.[cm]?[jt]sx?$/, "")
   const candidates = [
-    base,
     ...MODULE_EXTENSIONS.map((e) => stem + e),
     ...MODULE_EXTENSIONS.map((e) => join(base, `index${e}`)),
   ]
   hit = false
   for (const c of candidates) {
-    const text = read(c)
+    const text = readSource(c)
     if (text === undefined) continue
     hit = importsOf(text).some((s) => PACKAGE.test(s))
     break
@@ -83,7 +87,7 @@ export async function* workspaceFiles(
   limits: ScanLimits = {},
 ): AsyncGenerator<{ path: string; text: string }> {
   const maxFiles = limits.maxFiles ?? 2000
-  const maxBytes = limits.maxBytes ?? 1024 * 1024
+  const maxBytes = limits.maxBytes ?? MAX_BYTES
   let count = 0
   const queue = [...roots]
   while (queue.length) {
@@ -97,9 +101,7 @@ export async function* workspaceFiles(
         continue
       }
       if (!e.isFile() || !scanned(basename(path))) continue
-      const size = (await stat(path).catch(() => undefined))?.size
-      if (size === undefined || size > maxBytes) continue
-      const text = await readFile(path, "utf8").catch(() => undefined)
+      const text = readSource(path, maxBytes)
       if (text === undefined) continue
       if (count++ >= maxFiles) return limits.onLimit?.()
       yield { path, text }

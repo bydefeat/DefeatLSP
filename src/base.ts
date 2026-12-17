@@ -606,10 +606,10 @@ export function enclosing(src: string, off: number): { name: string; index: numb
   let depth = 0
   let index = 0
   let argStart = -1
+  const escaped = new Uint8Array(off + 1)
+  for (let i = 0; i < off; i++) if (src.charCodeAt(i) === 92) escaped[++i] = 1
   for (let i = off - 1; i >= 0; i--) {
-    let k = i
-    while (src[k - 1] === "\\") k--
-    if ((i - k) % 2) continue
+    if (escaped[i]) continue
     const c = src[i]
     if (c === "]") depth++
     else if (c === "[" && depth) depth--
@@ -629,6 +629,7 @@ export const argAt = (fn: FunctionDef, index: number) => {
 }
 
 const parses = new Map<string, { ast: Part[] } | { error: unknown }>()
+let parsed = 0
 
 export function parseSource(source: string): Part[] {
   let hit = parses.get(source)
@@ -639,7 +640,12 @@ export function parseSource(source: string): Part[] {
       hit = { error }
     }
     parses.set(source, hit)
-    if (parses.size > 32) parses.delete(parses.keys().next().value as string)
+    parsed += source.length
+    for (const old of parses.keys()) {
+      if (parses.size === 1 || (parses.size <= 32 && parsed <= 1 << 20)) break
+      parses.delete(old)
+      parsed -= old.length
+    }
   }
   if ("error" in hit) throw hit.error
   return hit.ast

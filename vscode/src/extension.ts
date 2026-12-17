@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { type ExtensionContext, type FileSystemWatcher, workspace } from "vscode"
+import { type ExtensionContext, workspace } from "vscode"
 import { LanguageClient, TransportKind } from "vscode-languageclient/node"
 import { features } from "./features"
 import { registerUi } from "./ui"
@@ -17,10 +17,7 @@ export function settings() {
   }
 }
 
-const WATCHED = "**/*.{ds,ts,js,mjs,cjs,tsx,jsx}"
-
 export function activate(context: ExtensionContext) {
-  let watcher: FileSystemWatcher | undefined
   const server = { module: join(context.extensionPath, "dist", "server.mjs"), transport: TransportKind.stdio }
   client = new LanguageClient(
     "defeatscript",
@@ -31,15 +28,6 @@ export function activate(context: ExtensionContext) {
         (language) => ({ language }),
       ),
       initializationOptions: () => ({ ...settings(), trusted: workspace.isTrusted }),
-      synchronize: {
-        get fileEvents() {
-          if (!watcher) {
-            watcher = workspace.createFileSystemWatcher(WATCHED)
-            context.subscriptions.push(watcher)
-          }
-          return watcher
-        },
-      },
     },
   )
   context.subscriptions.push(

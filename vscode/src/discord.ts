@@ -11,12 +11,15 @@ export function encode(op: number, payload: unknown): Buffer {
   return Buffer.concat([head, json])
 }
 
+const MAX_FRAME = 1 << 20
+
 export function decode(buf: Buffer): { frames: { op: number; data: any }[]; rest: Buffer } {
   const frames: { op: number; data: any }[] = []
   let at = 0
   while (buf.length - at >= 8) {
     const op = buf.readInt32LE(at)
     const length = buf.readInt32LE(at + 4)
+    if (length < 0 || length > MAX_FRAME) throw new Error(`Discord sent a frame of ${length} bytes`)
     if (buf.length - at - 8 < length) break
     const body = buf.subarray(at + 8, at + 8 + length).toString("utf8")
     let data: any
@@ -126,7 +129,14 @@ export class RichPresence {
       }
       const timer = setTimeout(() => settle(false), 5000)
       socket.on("data", (chunk: Buffer) => {
-        const { frames, rest } = decode(Buffer.concat([buf, chunk]))
+        let decoded: ReturnType<typeof decode>
+        try {
+          decoded = decode(Buffer.concat([buf, chunk]))
+        } catch (e) {
+          this.log(`Discord Rich Presence: ${e instanceof Error ? e.message : String(e)}`)
+          return socket.destroy()
+        }
+        const { frames, rest } = decoded
         buf = rest
         for (const { op, data } of frames) {
           if (op === OP.ping) socket.write(encode(OP.pong, data ?? {}))

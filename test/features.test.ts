@@ -123,6 +123,18 @@ test("a call's flags come in parser order: $!# names a call, $#! does not", () =
   expect(help("$#!round[")).toBeNull()
 })
 
+test("a re-export check reads only module files up to 1 MB, and spaces after import stay linear", () => {
+  const dir = tempDir("lsp-big-")
+  writeFileSync(join(dir, "big.ts"), `export * from "@bydefeat/defeatscript"\n${"//\n".repeat(400_000)}`)
+  writeFileSync(join(dir, "data.json"), 'export * from "@bydefeat/defeatscript"\n')
+  const file = join(dir, "a.ts")
+  expect(defeatFile(file, 'import "./big"', [dir], [])).toBe(false)
+  expect(defeatFile(file, 'import "./data.json"', [dir], [])).toBe(false)
+  const start = performance.now()
+  expect(defeatFile(undefined, `import${" ".repeat(200_000)}x`, [], [])).toBe(false)
+  expect(performance.now() - start).toBeLessThan(500)
+})
+
 test("only JS/TS files that use DefeatScript count: an import, a local re-export or a commands folder", () => {
   const dir = tempDir("lsp-uses-")
   mkdirSync(join(dir, "lib"))
@@ -752,6 +764,93 @@ test("workspace diagnostics: closed files are checked from disk, updated and cle
   expect([...uris].sort()).toEqual([bot, cmd].sort())
   const watch = messages.find((m) => m.method === "client/registerCapability")
   expect(watch.params.registrations[0].method).toBe("workspace/didChangeWatchedFiles")
+})
+
+test("disk diagnostics follow the client's own URI spelling on delete and open", async () => {
+  const dir = tempDir("lsp-uri@")
+  mkdirSync(join(dir, "commands"))
+  const write = (name: string) => writeFileSync(join(dir, "commands", name), 'export default { code: "$sendd" }\n')
+  write("a.ts")
+  write("b.ts")
+  const server = (name: string) => pathToFileURL(join(dir, "commands", name)).href
+  const client = (name: string) => server(name).replaceAll("@", "%40")
+  const has = (uri: string, n: number) => ({
+    until: (m: any) => published([m], uri).some((x) => x.params.diagnostics.length === n),
+  })
+  const config = (on: boolean) =>
+    rpc({
+      method: "workspace/didChangeConfiguration",
+      params: { settings: { defeatscript: { features: { workspaceDiagnostics: on } } } },
+    })
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: {
+        workspaceFolders: [{ uri: pathToFileURL(dir).href.replaceAll("@", "%40"), name: "ws" }],
+        initializationOptions: { features: { workspaceDiagnostics: true } },
+      },
+    }),
+    reply(1),
+    rpc({ method: "initialized", params: {} }),
+    has(server("a.ts"), 1),
+    has(server("b.ts"), 1),
+    rpc({ method: "workspace/didChangeWatchedFiles", params: { changes: [{ uri: client("a.ts"), type: 3 }] } }),
+    has(server("a.ts"), 0),
+    open(client("b.ts"), 'import "@bydefeat/defeatscript"\nexport default { code: "$sendd" }\n', "typescript"),
+    has(client("b.ts"), 1),
+    config(false),
+    rpc({
+      id: 2,
+      method: "textDocument/hover",
+      params: { textDocument: { uri: client("b.ts") }, position: { line: 0, character: 0 } },
+    }),
+    reply(2),
+    ...end,
+  ])
+  expect(published(messages, server("b.ts")).map((m) => m.params.diagnostics.length)).toEqual([1])
+})
+
+test("the server watches source files once initialized, with workspace diagnostics off", async () => {
+  const messages = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: { capabilities: { workspace: { didChangeWatchedFiles: { dynamicRegistration: true } } } },
+    }),
+    reply(1),
+    rpc({ method: "initialized", params: {} }),
+    { until: (m) => m.method === "client/registerCapability" },
+    ...end,
+  ])
+  expect(messages.find((m) => m.method === "client/registerCapability").params.registrations[0].method).toBe(
+    "workspace/didChangeWatchedFiles",
+  )
+})
+
+test("an open file is checked again once a local module it imports starts using DefeatScript", async () => {
+  const dir = tempDir("lsp-reexport-")
+  const lib = join(dir, "lib.ts")
+  writeFileSync(lib, "export const x = 1\n")
+  const bot = pathToFileURL(join(dir, "bot.ts")).href
+  const has = (n: number) => ({
+    until: (m: any) => published([m], bot).some((x) => x.params.diagnostics.length === n),
+  })
+  await session([
+    rpc({ id: 1, method: "initialize", params: { workspaceFolders: [{ uri: pathToFileURL(dir).href, name: "ws" }] } }),
+    reply(1),
+    open(bot, 'import { x } from "./lib"\nexport default { code: "$sendd" }\n', "typescript"),
+    has(0),
+    () => {
+      writeFileSync(lib, 'export * from "@bydefeat/defeatscript"\n')
+      return rpc({
+        method: "workspace/didChangeWatchedFiles",
+        params: { changes: [{ uri: pathToFileURL(lib).href, type: 2 }] },
+      })
+    },
+    has(1),
+    ...end,
+  ])
 })
 
 test("workspace/executeCommand reloads extensions from disk", async () => {

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { decode, encode, OP, RichPresence, socketPaths } from "../vscode/src/discord"
 import { byModule, functionMarkdown, parseFunctions, signature } from "../vscode/src/docs"
 import { FEATURES, features } from "../vscode/src/features"
-import { codeRanges, isComment, rangeAt, toggleComment } from "../vscode/src/scan"
+import { codeRanges, isComment, rangeAt, scriptRanges, toggleComment } from "../vscode/src/scan"
 
 test("feature toggles are sent only when one is off its default, then all of them", () => {
   expect(features(() => undefined)).toBeUndefined()
@@ -30,6 +30,16 @@ test("code: strings are found like the server finds them, approximately", () => 
   const [r] = codeRanges(text)
   expect(rangeAt(codeRanges(text), text.indexOf("$a"))).toEqual(r)
   expect(rangeAt(codeRanges(text), 0)).toBeUndefined()
+})
+
+test("only DefeatScript files get code ranges in the client: an import or a commands folder", () => {
+  const body = 'export default { type: "validation", code: "E1" }'
+  const root = join(tmpdir(), "ws")
+  expect(scriptRanges(body, join(root, "src", "a.ts"), [root], undefined)).toEqual([])
+  expect(scriptRanges(`import "@bydefeat/defeatscript"\n${body}`, undefined, [], undefined)).toHaveLength(1)
+  expect(scriptRanges(body, join(root, "commands", "a.ts"), [root], undefined)).toHaveLength(1)
+  expect(scriptRanges(body, join(root, "bot", "a.ts"), [root], ["bot", 1])).toHaveLength(1)
+  expect(scriptRanges(body, join(root, "commands", "a.ts"), [root], [])).toEqual([])
 })
 
 const apply = (text: string, edits: { start: number; end: number; text: string }[]) =>
@@ -96,6 +106,12 @@ test("Discord IPC frames", () => {
   expect(decode(Buffer.concat([rest, both.subarray(both.length - 2)])).frames[0]?.data).toEqual({
     cmd: "SET_ACTIVITY",
   })
+  const bad = Buffer.alloc(8)
+  bad.writeInt32LE(OP.frame, 0)
+  for (const length of [-8, 2 ** 30]) {
+    bad.writeInt32LE(length, 4)
+    expect(() => decode(bad)).toThrow()
+  }
   expect(socketPaths("win32", {})[0]).toBe("\\\\?\\pipe\\discord-ipc-0")
   expect(socketPaths("linux", { XDG_RUNTIME_DIR: "/run/user/1" })).toContain("/run/user/1/discord-ipc-3")
 })

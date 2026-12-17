@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1
+
+- Open files over 1 MB, `.ds` included, are left alone like files of the workspace scan. Checking a huge file could block the server for minutes and use gigabytes.
+- Parsed code is cached up to about 1 MB of source, not 32 whole versions: editing a 200 KB `.ds` file no longer holds hundreds of MB.
+- An `import` followed by a long run of spaces no longer makes the import check slow (quadratic regex), and signature help no longer slows down quadratically on long runs of backslashes.
+- The local re-export check reads only JS/TS modules up to 1 MB that are regular files, so `import "../../huge.bin"` or a device file can no longer hang or exhaust the server.
+- Deleting a file, or opening one, matches the editor's own spelling of its URI (VS Code writes `c%3A`, `%40`, ...): disk diagnostics of a deleted file are cleared, and turning workspace diagnostics off no longer clears an open file's diagnostics.
+- The server watches source files from `initialized` on, not only with workspace diagnostics; the VS Code extension no longer adds its own watcher, which missed `.mts` and `.cts`. When a local module changes, open JS/TS files are checked again, so a file whose re-export starts or stops importing DefeatScript updates without an edit.
+- VS Code: the `$c[ ]` toggle (Shift+Alt+A), the `defeatscript.inCode` context and Rich Presence apply only to JS/TS files that use DefeatScript, by the same rule as the server, not to every `code:` key.
+- Rich Presence drops the Discord connection on a frame with a negative or huge length instead of looping forever.
+- Activation events that VS Code generates itself (`onCommand`, `onView`, `onLanguage:defeatscript`) are no longer listed.
+
 ## 1.1.0
 
 - JS/TS files are only checked when they import `@bydefeat/defeatscript` (or a local module that does) or sit in a folder of the new setting `defeatscript.commandFolders` (default `["commands"]`). Other projects' `{ type, code }` objects are no longer reported as unknown events, outlined, coloured or hovered.

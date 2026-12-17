@@ -114,6 +114,24 @@ test("JS escapes, astral code points and CRLF continuations keep ranges aligned"
   expect(regions(doc("file:///e.ts", 'x = { code: "\\u{110000}$round[1]" }'))[0]?.source).toBe("$round[1]")
 })
 
+test("signature help stays linear over a long run of backslashes", () => {
+  const text = `$round[${"\\".repeat(60_000)}`
+  const start = performance.now()
+  expect(signatureHelp(doc("file:///a.ds", text), { line: 0, character: text.length })?.activeParameter).toBe(0)
+  expect(performance.now() - start).toBeLessThan(300)
+  expect(signatureHelp(doc("file:///a.ds", "$round[\\];"), { line: 0, character: 10 })?.activeParameter).toBe(1)
+  expect(signatureHelp(doc("file:///a.ds", "$round[1\\\\];"), { line: 0, character: 11 })).toBeNull()
+})
+
+test("editing a big document keeps few parsed versions in memory", () => {
+  const body = "$sendMessage[hello]\n".repeat(10_000)
+  Bun.gc(true)
+  const before = process.memoryUsage().heapUsed
+  for (let k = 0; k < 40; k++) diagnostics(doc("file:///big.ds", body + k))
+  Bun.gc(true)
+  expect(process.memoryUsage().heapUsed - before).toBeLessThan(100e6)
+})
+
 test("offsetAt clamps a character past the line end to that line", () => {
   expect(offsetAt("ab\r\ncd", { line: 0, character: 99 })).toBe(2)
   expect(offsetAt("ab\ncd", { line: 0, character: 99 })).toBe(2)
@@ -199,6 +217,26 @@ test("positions follow \\r line endings and stay fast on big files", () => {
   for (let i = 0; i < 20_000; i++) positionAt(big, i * 10)
   expect(performance.now() - start).toBeLessThan(1000)
   expect(positionAt(big, 399_999)).toEqual({ line: 199_999, character: 1 })
+})
+
+test("an open document over 1 MB is left alone until it shrinks", async () => {
+  const uri = "file:///huge.ds"
+  const change = (text: string) =>
+    rpc({ method: "textDocument/didChange", params: { textDocument: { uri, version: 2 }, contentChanges: [{ text }] } })
+  const { messages } = await session([
+    rpc({ id: 1, method: "initialize", params: {} }),
+    { until: (m) => m.id === 1 },
+    rpc({
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri, languageId: "defeatscript", text: `$sendd\n${"$c[x]\n".repeat(200_000)}` } },
+    }),
+    publishedFor(uri, 0),
+    change("$sendd"),
+    publishedFor(uri, 1),
+  ])
+  expect(
+    messages.filter((m) => m.method === "textDocument/publishDiagnostics").map((m) => m.params.diagnostics.length),
+  ).toEqual([0, 1])
 })
 
 test("unknown functions are warnings and deep nesting still ends in a diagnostic", () => {

@@ -2,7 +2,7 @@
   "name": "defeatscript",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "publisher": "bydefeat",
   "icon": "icon.png",
   "private": true,
@@ -26,21 +26,12 @@
     }
   },
   "activationEvents": [
-    "onLanguage:defeatscript",
     "workspaceContains:**/*.ds",
     "workspaceContains:node_modules/@bydefeat/defeatscript/package.json",
     "onLanguage:typescript",
     "onLanguage:javascript",
     "onLanguage:typescriptreact",
-    "onLanguage:javascriptreact",
-    "onView:defeatscript.functions",
-    "onCommand:defeatscript.restartServer",
-    "onCommand:defeatscript.reloadExtensions",
-    "onCommand:defeatscript.allowUnsafe",
-    "onCommand:defeatscript.showOutput",
-    "onCommand:defeatscript.toggleComment",
-    "onCommand:defeatscript.searchFunctions",
-    "onCommand:defeatscript.openFunctionDocs"
+    "onLanguage:javascriptreact"
   ],
   "contributes": {
     "languages": [

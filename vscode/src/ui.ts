@@ -3,12 +3,12 @@ import type { Disposable, ExtensionContext, TextDocument, TextEditor } from "vsc
 import * as vscode from "vscode"
 import type { LanguageClient } from "vscode-languageclient/node"
 import * as lsp from "vscode-languageclient/node"
+import { forgetImports } from "../../src/workspace"
 import { type Activity, RichPresence } from "./discord"
 import { FunctionStore, registerFunctions } from "./functions"
-import { type CodeRange, codeRanges, rangeAt, toggleComment } from "./scan"
+import { type CodeRange, rangeAt, scriptRanges, toggleComment } from "./scan"
 
 const SCRIPT_LANGUAGES = new Set(["typescript", "javascript", "typescriptreact", "javascriptreact"])
-const MAX_SCAN = 1_000_000
 
 const t = (message: string, ...args: (string | number)[]) => vscode.l10n.t(message, ...args)
 
@@ -17,8 +17,12 @@ function rangesOf(doc: TextDocument): CodeRange[] {
   if (!SCRIPT_LANGUAGES.has(doc.languageId)) return []
   const cached = scans.get(doc)
   if (cached?.version === doc.version) return cached.ranges
-  const text = doc.getText()
-  const ranges = text.length > MAX_SCAN ? [] : codeRanges(text)
+  const ranges = scriptRanges(
+    doc.getText(),
+    doc.uri.scheme === "file" ? doc.uri.fsPath : undefined,
+    (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    vscode.workspace.getConfiguration("defeatscript").get<unknown>("commandFolders"),
+  )
   scans.set(doc, { version: doc.version, ranges })
   return ranges
 }
@@ -156,6 +160,7 @@ export function registerUi(context: ExtensionContext, client: LanguageClient) {
     ...statusBar(client, store),
     ...registerFunctions(context, store),
     ...trackInCode(),
+    vscode.workspace.onDidSaveTextDocument(() => forgetImports()),
     ...richPresence(log),
     vscode.commands.registerCommand("defeatscript.allowUnsafe", allowUnsafe),
     vscode.commands.registerCommand("defeatscript.reloadExtensions", async () => {

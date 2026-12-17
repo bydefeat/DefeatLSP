@@ -1,3 +1,5 @@
+import { commandFoldersOf, defeatFile, MAX_BYTES } from "../../src/workspace"
+
 export interface CodeRange {
   start: number
   end: number
@@ -76,6 +78,14 @@ export function codeRanges(text: string): CodeRange[] {
   }
   return out
 }
+
+export const scriptRanges = (
+  text: string,
+  path: string | undefined,
+  folders: readonly string[],
+  commandFolders: unknown,
+): CodeRange[] =>
+  text.length <= MAX_BYTES && defeatFile(path, text, folders, commandFoldersOf(commandFolders)) ? codeRanges(text) : []
 
 export const rangeAt = (ranges: CodeRange[], offset: number) => ranges.find((r) => offset >= r.start && offset <= r.end)
 
