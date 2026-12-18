@@ -5,6 +5,7 @@ import {
   diagnostics,
   doc,
   hover,
+  inlayHints,
   offsetAt,
   positionAt,
   regions,
@@ -95,6 +96,24 @@ test("signature help tracks the active parameter", () => {
   const inner = signatureHelp(doc("file:///a.ds", text), pos(text, ";2", 1))
   expect(inner?.signatures[0]?.label.startsWith("$round[")).toBe(true)
   expect(inner?.activeParameter).toBe(1)
+})
+
+test("inlay hints name the arguments of calls with more than one argument", () => {
+  const text = "$sendMessage[123;hi]\n$if[$x==1;yes;b]\n$round[1]\n$sendMessage[id;]"
+  const hints = inlayHints(doc("file:///a.ds", text))
+  expect(hints.map((h) => [h.label, h.position])).toEqual([
+    ["id:", pos(text, "123")],
+    ["content:", pos(text, "hi")],
+    ["condition:", pos(text, "$x")],
+    ["no:", pos(text, "b]")],
+  ])
+  expect(hints[0]).toMatchObject({ kind: 2, paddingRight: true })
+  const range = { start: { line: 1, character: 0 }, end: { line: 1, character: 99 } }
+  expect(inlayHints(doc("file:///a.ds", text), range).map((h) => h.label)).toEqual(["condition:", "no:"])
+  const js = 'const a = { code: "$sendMessage[1;\\"x\\"]" }'
+  expect(
+    inlayHints(doc("file:///a.ts", `import "@bydefeat/defeatscript"\n${js}`)).map((h) => h.position.character),
+  ).toEqual([js.indexOf("1"), js.indexOf("\\")])
 })
 
 test("go to definition of local functions", () => {
@@ -658,4 +677,33 @@ test("a template literal's CRLF line breaks reach the checker as \\n, positions 
     start: { line: 3, character: 0 },
     end: { line: 3, character: 4 },
   })
+})
+
+test("the inlayHints.argumentNames setting turns argument name hints off and on", async () => {
+  const whole = { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } }
+  const hints = (id: number) =>
+    rpc({ id, method: "textDocument/inlayHint", params: { textDocument: { uri: "file:///h.ds" }, range: whole } })
+  const { messages } = await session([
+    rpc({
+      id: 1,
+      method: "initialize",
+      params: {
+        capabilities: { workspace: { inlayHint: { refreshSupport: true } } },
+        initializationOptions: { inlayHints: { argumentNames: false } },
+      },
+    }),
+    rpc({
+      method: "textDocument/didOpen",
+      params: { textDocument: { uri: "file:///h.ds", languageId: "defeatscript", text: "$sendMessage[1;hi]" } },
+    }),
+    hints(2),
+    rpc({ method: "workspace/didChangeConfiguration", params: { settings: { defeatscript: {} } } }),
+    hints(3),
+    rpc({ id: 4, method: "shutdown" }),
+    rpc({ method: "exit" }),
+  ])
+  expect(messages.find((m) => m.id === 1)?.result.capabilities.inlayHintProvider).toBe(true)
+  expect(messages.find((m) => m.id === 2)?.result).toEqual([])
+  expect(messages.find((m) => m.method === "workspace/inlayHint/refresh")).toBeDefined()
+  expect(messages.find((m) => m.id === 3)?.result.map((h: { label: string }) => h.label)).toEqual(["id:", "content:"])
 })

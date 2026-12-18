@@ -3,19 +3,23 @@ import { pathToFileURL } from "node:url"
 import { type Arg, check, DefeatError, type FunctionDef } from "@bydefeat/defeatscript"
 import {
   argAt,
+  astOf,
   type Diagnostic,
   type Doc,
   enclosing,
   encode,
+  layout,
   locate,
   messageOf,
   meta,
   type Position,
   parseSource,
+  type Range,
   type Region,
   rangeOf,
   regions,
   registry,
+  walk,
   wordAt,
 } from "./base"
 import { eventCompletion, eventDiagnostics, eventHover, syntaxHover, variableDiagnostics } from "./features"
@@ -181,6 +185,50 @@ export function signatureHelp(d: Doc, pos: Position) {
     activeSignature: 0,
     activeParameter: Math.min(call.index, Math.max(params.length - 1, 0)),
   }
+}
+
+const PARAM = /^\s*(?:\.\.\.)?([\p{ID_Start}$_][\p{ID_Continue}$]*)\s*(?:=[\s\S]*)?$/u
+const paramNames = new WeakMap<FunctionDef, (string | undefined)[]>()
+
+export function argNames(fn: FunctionDef): (string | undefined)[] {
+  let names = paramNames.get(fn)
+  if (!names) {
+    const head =
+      /^\s*(?:async\b\s*)?(?:function\b\s*\*?\s*)?(?:[\p{ID_Start}$_][\p{ID_Continue}$]*\s*)?\(([^)]*)\)/u.exec(
+        Function.prototype.toString.call(fn.run),
+      )
+    names = (head?.[1]?.split(",") ?? [])
+      .slice(1)
+      .map((p) => PARAM.exec(p)?.[1])
+      .map((n) => (n && n.length > 1 ? n : undefined))
+    paramNames.set(fn, names)
+  }
+  return names
+}
+
+export function inlayHints(d: Doc, range?: Range) {
+  const hints: { position: Position; label: string; kind: 2; paddingRight: true }[] = []
+  for (const r of regions(d)) {
+    const ast = astOf(r.source)
+    if (!ast) continue
+    walk(ast, (call) => {
+      const fn = meta.get(call.name)?.fn
+      if (fn?.ignoreArgs) return false
+      const args = fn?.args ?? []
+      if (!fn || args.length < 2 || !call.args) return true
+      const names = argNames(fn)
+      layout(call).args.forEach((span, i) => {
+        const name = i < args.length ? names[i] : undefined
+        const text = r.source.slice(span.start, span.end).trim()
+        if (!name || !text || text === name) return
+        const position = rangeOf(d, r, span.start, span.start).start
+        if (range && (position.line < range.start.line || position.line > range.end.line)) return
+        hints.push({ position, label: `${name}:`, kind: 2, paddingRight: true })
+      })
+      return true
+    })
+  }
+  return hints
 }
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

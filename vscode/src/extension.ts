@@ -14,6 +14,7 @@ export function settings() {
     extensions: workspace.isTrusted && Array.isArray(extensions) ? extensions : [],
     commandFolders: config.get<unknown>("commandFolders"),
     features: features((key) => config.get<unknown>(key)),
+    inlayHints: config.get<unknown>("inlayHints.argumentNames") === false ? { argumentNames: false } : undefined,
   }
 }
 

@@ -12,6 +12,7 @@ import {
   foldingRanges,
   functionList,
   hover,
+  inlayHints,
   loadExtensions,
   prepareRename,
   regions,
@@ -68,6 +69,8 @@ const requested = new Set<string>()
 let listed: string[] = []
 let canWatch = false
 let defaultRename = false
+let argumentNames = true
+let canRefreshHints = false
 
 const send = (msg: object) => {
   const body = JSON.stringify({ jsonrpc: "2.0", ...msg })
@@ -257,6 +260,8 @@ const requests: Record<string, (p: any) => unknown> = {
     if (!folders.length && typeof p?.rootPath === "string") folders = [p.rootPath]
     canWatch = p?.capabilities?.workspace?.didChangeWatchedFiles?.dynamicRegistration === true
     defaultRename = p?.capabilities?.textDocument?.rename?.prepareSupportDefaultBehavior === 1
+    canRefreshHints = p?.capabilities?.workspace?.inlayHint?.refreshSupport === true
+    argumentNames = options?.inlayHints?.argumentNames !== false
     useCommandFolders(options?.commandFolders)
     useExtensions(options?.extensions)
     return {
@@ -272,6 +277,7 @@ const requests: Record<string, (p: any) => unknown> = {
         colorProvider: true,
         documentSymbolProvider: true,
         renameProvider: { prepareProvider: true },
+        inlayHintProvider: true,
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
       },
       serverInfo: { name: "defeatscript-lsp" },
@@ -297,6 +303,7 @@ const requests: Record<string, (p: any) => unknown> = {
     features.colors ? withDoc(p, (d) => colorPresentations(d, p.color, p.range)) : [],
   "textDocument/documentSymbol": (p) => withDoc(p, documentSymbols),
   "textDocument/prepareRename": (p) => at(p, prepareRename) ?? (defaultRename ? { defaultBehavior: true } : null),
+  "textDocument/inlayHint": (p) => (argumentNames ? withDoc(p, (d) => inlayHints(d, p?.range)) : []),
   "textDocument/rename": (p) => withDoc(p, (d) => rename(d, p.position, p.newName)),
   "workspace/executeCommand": (p) => {
     if (p?.command === RELOAD) return reloadExtensions()
@@ -337,6 +344,10 @@ const notifications: Record<string, (p: any) => void> = {
       if (features.workspaceDiagnostics && !changed("workspaceDiagnostics")) void scanWorkspace()
     }
     if (changed("workspaceDiagnostics")) void scanWorkspace()
+    const names = settings.inlayHints?.argumentNames !== false
+    const refresh = names !== argumentNames && canRefreshHints
+    argumentNames = names
+    if (refresh) send({ id: "defeatscript/inlayHints", method: "workspace/inlayHint/refresh" })
     useExtensions(settings.extensions)
   },
   "workspace/didChangeWorkspaceFolders": (p) => {

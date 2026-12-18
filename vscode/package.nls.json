@@ -29,6 +29,7 @@
   "config.features.quickFixes": "Offer quick fixes for diagnostics.",
   "config.features.variables": "Check and complete variables.",
   "config.features.workspaceDiagnostics": "Report problems in every DefeatScript file of the workspace, not only open ones.",
+  "config.inlayHints.argumentNames": "Show argument names before the arguments of calls that take more than one argument. VS Code shows inlay hints only while `editor.inlayHints.enabled` allows it.",
   "config.richPresence.enabled": "Show \"Editing a DefeatScript file\" as your Discord activity. Needs defeatscript.richPresence.clientId and the Discord desktop app.",
   "config.richPresence.clientId": "The application id of a Discord application (from the Discord Developer Portal) whose name Discord shows as the activity. Rich Presence stays off while this is empty.",
   "config.richPresence.showFileName": "Also show the name of the file being edited in the Discord activity. Off by default: no file name is sent to Discord unless this is on."
