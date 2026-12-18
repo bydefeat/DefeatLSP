@@ -40,3 +40,7 @@ jobs:
         with:
           name: vsix
           path: DefeatLSP/vscode/*.vsix
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server
+          path: DefeatLSP/dist/server.mjs

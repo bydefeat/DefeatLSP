@@ -22,13 +22,17 @@
 
 ## Install
 
+- VSCode: install [DefeatScript](https://marketplace.visualstudio.com/items?itemName=bydefeat.defeatscript) (`bydefeat.defeatscript`) from the Marketplace. Open VSX (VSCodium, Cursor, Windsurf) is coming. Each [GitHub release](https://github.com/bydefeat/DefeatLSP/releases) also has the `.vsix`, for "Extensions: Install from VSIX".
+- Other editors: `npm i -g @bydefeat/defeat.lsp` installs the `defeat-lsp` command, which speaks LSP over stdio (`--stdio` is accepted and ignored). Without installing: `npx -y @bydefeat/defeat.lsp --stdio`. Needs Node.js 22.13 or later.
+
+From source:
+
 ```sh
 bun install
 bun run build
 ```
 
-- Server: `node dist/server.mjs` speaks LSP over stdio. Use it from any editor.
-- VSCode: download the `.vsix` attached to a [GitHub release](https://github.com/bydefeat/DefeatLSP/releases), or build one with `bun run --cwd vscode package` (needs network for `vsce`), then use "Extensions: Install from VSIX". For development, open `vscode/` in VSCode and press F5.
+`node dist/server.mjs` is the server; `bun run --cwd vscode package` builds a `.vsix` (needs network for `vsce`). For development, open `vscode/` in VSCode and press F5.
 
 Setting `defeatscript.allowUnsafe` (passed as `initializationOptions.allowUnsafe`, updated by `workspace/didChangeConfiguration`) stops unsafe functions from being reported.
 
@@ -43,6 +47,7 @@ Loading an extension runs its code. With `initializationOptions.trusted: false` 
 - Diagnostics on open and change, using the library's parser and checker against stdlib plus all built-in Discord modules.
 - Completion of `$functions` with argument snippets, and of enum values inside enum arguments.
 - Hover with signature, tier and module. Signature help with the active argument.
+- Inlay hints (`inlayHintProvider`): the parameter name before each argument of a call to a function with more than one argument, for example `$sendMessage[id: 123;content: hi]`. Names come from the parameters of the function's `run`; an argument that is empty or already reads as its name gets none, nor do arguments past the last parameter or of functions whose `run` has one-letter names (minified code). Setting `inlayHints.argumentNames` (`initializationOptions.inlayHints.argumentNames` or `settings.defeatscript.inlayHints.argumentNames`, default `true`) turns them off; the server asks the client to refresh when the client supports `workspace/inlayHint/refresh`.
 - Go to definition for `$fn` / `$localFunction` names in the same document, and for extension functions into their source file.
 - Every diagnostic has a stable `code` (below) and, where a fix needs it, `data`. Quick fixes (`codeActionProvider`, kind `quickfix`): "Did you mean `$x`?" (up to three close names), insert the missing `]` (at the end of the line or of the code, as many as make it parse), replace an invalid enum value (closest first), remove extra arguments, replace an unknown event, remove an unused `$let` whose value runs nothing, and "Allow unsafe functions" (the command `defeatscript.allowUnsafe`, run by the client).
 - Variables: a `$let` nothing reads is a hint (faded), a `$get` of a name nothing sets a warning. Names are compared within one code region (each `code:` string is its own script); `$env` reads and `$get` inside a code argument of an extension function are not reported, as the host or the extension may set those variables; the checks stay quiet when they cannot be sure (a name built at run time, a name also given as plain text to another function such as a `$loop` or `$try` variable or a `$fn` parameter, code that does not parse).
@@ -82,6 +87,7 @@ Loading an extension runs its code. With `initializationOptions.trusted: false` 
 - The extension starts when the workspace has a `.ds` file or `node_modules/@bydefeat/defeatscript`, when a `.ds` file opens, or when one of its commands or views is used.
 - Suggestions while typing inside strings are turned on for TypeScript and JavaScript (`editor.quickSuggestions.strings`), so completion shows up in `code:` strings. Set it back to `"off"` per language to undo.
 - `defeatscript.features.*` turns single features off: `diagnostics`, `completion`, `hover`, `signatureHelp`, `folding`, `semanticTokens`, `colors`, `quickFixes`, `variables` (all on), and `workspaceDiagnostics` (off; checks every file of the workspace, the extension reporting changed `.ds`/`.ts`/`.js`/`.mjs`/`.cjs`/`.tsx`/`.jsx` files with `workspace/didChangeWatchedFiles`). They are sent as `features` with the other settings, in an untrusted workspace too, and only once one is not at its default: no `features` means all defaults.
+- `defeatscript.inlayHints.argumentNames` (on) shows argument names as inlay hints. VSCode's own `editor.inlayHints.enabled` still decides when hints are drawn.
 - Semantic colours in `.ds` files: the modifiers `unknown` (no such function) and `unsafe` (unsafe or admin tier) come with fallback scopes (`function.unknown` as `invalid.illegal`, `function.unsafe` as `invalid.deprecated`, `function.defaultLibrary` as `support.function`, `variable`, `operator`, `comment`, ...). Recolour them with `editor.semanticTokenColorCustomizations`, for example `{ "rules": { "function.unknown:defeatscript": "#ff5555", "function.unsafe:defeatscript": { "foreground": "#e5c07b", "bold": true } } }`. In TS/JS files the TypeScript extension provides the semantic tokens, so `code:` strings keep the grammar's colours.
 - Discord Rich Presence, off by default: set `defeatscript.richPresence.enabled` and `defeatscript.richPresence.clientId` (the application id of an app from the Discord Developer Portal, whose name Discord shows) to show "Editing a DefeatScript file" while a `.ds` file or a TS/JS file with `code:` strings is open. The file name is sent only with `defeatscript.richPresence.showFileName`. These are user settings only (a workspace cannot turn them on); the extension talks to the Discord desktop app over its local IPC socket, and failures are only logged.
 - Localised in English and Vietnamese (`package.nls*.json`, `l10n/`).

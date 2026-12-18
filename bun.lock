@@ -4,11 +4,9 @@
   "workspaces": {
     "": {
       "name": "@bydefeat/defeat.lsp",
-      "dependencies": {
-        "@bydefeat/defeatscript": "file:../DefeatScript",
-      },
       "devDependencies": {
         "@biomejs/biome": "^2.6.11",
+        "@bydefeat/defeatscript": "file:../DefeatScript",
         "@types/bun": "^1.4.5",
         "typescript": "^7.0.2",
       },

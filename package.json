@@ -1,32 +1,46 @@
 {
   "name": "@bydefeat/defeat.lsp",
   "version": "1.1.1",
-  "description": "Language server for DefeatScript",
+  "description": "Language server for DefeatScript (LSP over stdio)",
   "type": "module",
-  "private": true,
   "license": "LGPL-3.0-or-later",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/bydefeat/DefeatLSP.git"
   },
   "bin": {
-    "defeatscript-lsp": "dist/server.mjs"
+    "defeat-lsp": "dist/server.mjs"
+  },
+  "files": [
+    "dist/server.mjs",
+    "COPYING"
+  ],
+  "engines": {
+    "node": ">=22.13"
   },
   "workspaces": [
     "vscode"
   ],
   "scripts": {
-    "build": "bun build src/main.ts --target node --format esm --outfile dist/server.mjs && bun run --cwd vscode build",
+    "build": "bun build src/main.ts --target node --format esm --outfile dist/server.mjs --banner \"#!/usr/bin/env node\" && bun run --cwd vscode build",
     "test": "bun test",
     "typecheck": "tsc",
     "lint": "biome check ."
   },
-  "dependencies": {
-    "@bydefeat/defeatscript": "file:../DefeatScript"
-  },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
+    "@bydefeat/defeatscript": "file:../DefeatScript",
     "@types/bun": "^1.4.5",
     "typescript": "^7.0.2"
+  },
+  "keywords": [
+    "defeatscript",
+    "lsp",
+    "language-server",
+    "discord"
+  ],
+  "homepage": "https://docs.defeat.vn/defeat-lsp",
+  "bugs": {
+    "url": "https://github.com/bydefeat/DefeatLSP/issues"
   }
 }

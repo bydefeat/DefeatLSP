@@ -21,6 +21,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       new: ${{ steps.version.outputs.new }}
       publish: ${{ steps.version.outputs.publish }}
+      npm: ${{ steps.version.outputs.npm }}
       work: ${{ steps.version.outputs.work }}
       defeatscript: ${{ steps.version.outputs.defeatscript }}
     steps:
@@ -41,7 +42,10 @@ jobs:
           publish=true
           case " $shown " in *" $version "*) publish=false ;; esac
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          if [ "$new" = true ] || [ "$publish" = true ]; then echo "work=true" >> "$GITHUB_OUTPUT"; else echo "work=false" >> "$GITHUB_OUTPUT"; fi
+          npm=true
+          npm view "$(node -p 'require("./package.json").name')@$version" version >/dev/null 2>&1 && npm=false
+          echo "npm=$npm" >> "$GITHUB_OUTPUT"
+          if [ "$new" = true ] || [ "$publish" = true ] || [ "$npm" = true ]; then echo "work=true" >> "$GITHUB_OUTPUT"; else echo "work=false" >> "$GITHUB_OUTPUT"; fi
           tag=$(gh release view --repo bydefeat/DefeatScript --json tagName -q .tagName)
           echo "defeatscript=$tag" >> "$GITHUB_OUTPUT"
       - name: The extension has the same version
@@ -70,9 +74,14 @@ jobs:
         with:
           name: vsix
           path: vsix
+      - uses: actions/download-artifact@v8
+        with:
+          name: server
+          path: dist
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+          registry-url: https://registry.npmjs.org
       - name: Create the tag and the GitHub release
         if: needs.plan.outputs.new == 'true'
         run: |
@@ -89,3 +98,11 @@ jobs:
         run: |
           if [ -z "$OVSX_PAT" ]; then echo "OVSX_PAT is not set, skipping Open VSX"; exit 0; fi
           npx -y ovsx publish "$VSIX" --skip-duplicate
+      - name: Publish to npm
+        if: needs.plan.outputs.npm == 'true'
+        run: |
+          npm install -g npm@latest
+          set -o pipefail
+          npm publish --access public 2>&1 | tee "$RUNNER_TEMP/publish.log" || grep -qi "cannot publish over" "$RUNNER_TEMP/publish.log"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

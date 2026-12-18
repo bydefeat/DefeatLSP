@@ -8,11 +8,30 @@
   "private": true,
   "license": "LGPL-3.0-or-later",
   "repository": "github:bydefeat/DefeatLSP",
+  "homepage": "https://docs.defeat.vn/defeat-lsp",
+  "bugs": {
+    "url": "https://github.com/bydefeat/DefeatLSP/issues"
+  },
+  "galleryBanner": {
+    "color": "#0a0f1f",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Programming Languages"
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "defeatscript",
+    "defeat",
+    "discord",
+    "discord bot",
+    "bot",
+    "lsp",
+    "language server",
+    "ds"
   ],
   "main": "dist/extension.js",
   "l10n": "./l10n",
@@ -356,6 +375,11 @@
           "type": "boolean",
           "default": false,
           "description": "%config.features.workspaceDiagnostics%"
+        },
+        "defeatscript.inlayHints.argumentNames": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.inlayHints.argumentNames%"
         },
         "defeatscript.richPresence.enabled": {
           "type": "boolean",
