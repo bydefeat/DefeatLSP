@@ -9,6 +9,7 @@ export const FEATURES = {
   quickFixes: true,
   variables: true,
   workspaceDiagnostics: false,
+  formatting: true,
 } as const
 
 export type Features = { -readonly [K in keyof typeof FEATURES]: boolean }

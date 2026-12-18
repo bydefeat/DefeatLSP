@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- References and document highlights: variables and local functions within their code region, stored variables (`$setGlobalVar`, `$getUserVar`, `$deleteGuildVar`, ... per scope) and command names (`name:`, `$commandInfo`, `.ds` command files) across open files and the workspace.
+- Rename covers stored variables and command names across the workspace; refused when a use is escaped in a string or the command is a `.ds` file.
+- Workspace symbols: the commands of every `.ds` command file and TS/JS `code:` object.
+- Formatting and range formatting: indents conditions and `$c[...]` comments by nesting and trims their trailing spaces, using the editor's tab size. Whitespace that reaches the output (text, branches, quoted operands, escaped characters) is never changed; formatting twice changes nothing. Setting `defeatscript.features.formatting` (default `true`).
+
 ## 1.2.1
 
 - Built with DefeatScript 1.6.0: completion, hover, signatures and checks know `$t`, `$bulkBan`, onboarding, welcome screen, SKU and test entitlement functions. 1.2.0 was built with DefeatScript 1.5.3.

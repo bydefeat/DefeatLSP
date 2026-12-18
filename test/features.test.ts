@@ -2,24 +2,30 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { DefeatError } from "@bydefeat/defeatscript"
 import {
   classify,
   codeActions,
   colorPresentations,
+  commandSymbols,
   completion,
   type Diagnostic,
   definition,
   diagnostics,
   doc,
   documentColors,
+  documentHighlights,
   documentSymbols,
   foldingRanges,
+  formatting,
   functionList,
   hover,
   loadExtensions,
+  matchesQuery,
   meta,
+  nameTargetAt,
+  nameUses,
   positionAt,
   prepareRename,
   rename,
@@ -940,4 +946,158 @@ test("extensions resolve from every workspace folder, and a bad root URI does no
     false,
   )
   expect(result(messages, 2)?.capabilities).toBeDefined()
+})
+
+const formatted = (d: ReturnType<typeof doc>, options = { tabSize: 2, insertSpaces: true }) =>
+  apply(d.text, { edit: { changes: { [d.uri]: formatting(d, options) } } })
+
+test("formatting indents conditions and comments by nesting and leaves text alone", () => {
+  const text = [
+    "$if[",
+    "      $get[a] == 1 &&   ",
+    '\t$get[b] == "x   y"',
+    ";  hi  ",
+    "      there]",
+    "$c[",
+    "      note   ",
+    "  ]",
+    "$if[$x==1;",
+    "   $if[",
+    " $get[y] > 2",
+    " ;yes \\",
+    "  ]]",
+  ].join("\n")
+  const once = formatted(ds(text))
+  expect(once).toBe(
+    [
+      "$if[",
+      "  $get[a] == 1 &&",
+      '  $get[b] == "x   y"',
+      "  ;  hi  ",
+      "      there]",
+      "$c[",
+      "  note",
+      "]",
+      "$if[$x==1;",
+      "   $if[",
+      "    $get[y] > 2",
+      "    ;yes \\",
+      "  ]]",
+    ].join("\n"),
+  )
+  expect(formatting(ds(once), { tabSize: 2, insertSpaces: true })).toEqual([])
+  expect(formatted(ds("$if[\n$a==1\n;x]"), { tabSize: 4, insertSpaces: false })).toBe("$if[\n\t$a==1\n\t;x]")
+  const quoted = '$if["a\n   b" ==\n   c;x]'
+  expect(formatted(ds(quoted))).toBe('$if["a\n   b" ==\n  c;x]')
+  const escaped = "$if[a\\\n   b == c;x]"
+  expect(formatting(ds(escaped), { tabSize: 2, insertSpaces: true })).toEqual([])
+  expect(formatting(ds("hello   \n    world\n$let[x;  a  \n  b]"))).toEqual([])
+  expect(formatting(ds("$if[\n$a==1"))).toEqual([])
+})
+
+test("formatting in code strings keeps escapes and JS untouched and honours the range", () => {
+  const text =
+    'export default {\n    name: "ping",\n    code: `$if[\n$a == 1\n;yes]`,\n    other: "$if[\\n  $a==1;x]",\n}'
+  const d = doc("file:///c.ts", text)
+  expect(formatted(d)).toBe(
+    'export default {\n    name: "ping",\n    code: `$if[\n      $a == 1\n      ;yes]`,\n    other: "$if[\\n  $a==1;x]",\n}',
+  )
+  expect(formatting(d, {}, { start: { line: 4, character: 0 }, end: { line: 4, character: 0 } })).toHaveLength(1)
+  expect(formatting(d, {}, { start: { line: 0, character: 0 }, end: { line: 2, character: 0 } })).toEqual([])
+})
+
+test("references and highlights of variables, stored variables and command names", () => {
+  const text = "$let[n;1]$get[n] $setUserVar[xp;1]$getUserVar[xp]$getGlobalVar[xp]"
+  const d = ds(text)
+  expect(documentHighlights(d, pos(text, "n;1")).map((h) => h.range.start)).toEqual([pos(text, "n;1"), pos(text, "n]")])
+  const at = nameTargetAt(d, pos(text, "xp;1"))
+  expect(at?.target).toEqual({ kind: "stored", scope: "User", name: "xp" })
+  expect(nameUses(d, at?.target as any).map((u) => u.range.start)).toEqual([pos(text, "xp;1"), pos(text, "xp]")])
+  const js = 'export default { name: "ping", code: "$commandInfo[prefix;ping;name] $commandInfo[prefix;pong]" }'
+  const j = doc("file:///c.ts", js)
+  const cmd = nameTargetAt(j, pos(js, "ping"))
+  expect(cmd?.target).toEqual({ kind: "command", name: "ping" })
+  expect(nameUses(j, cmd?.target as any).map((u) => [u.range.start, u.renamable])).toEqual([
+    [pos(js, "ping"), true],
+    [pos(js, "ping;name"), true],
+  ])
+  expect(nameUses(ds("$commandInfo[prefix;ping]"), { kind: "command", name: "ping" }, "ping")).toHaveLength(2)
+  expect(documentHighlights(d, pos(text, "Var"))).toEqual([])
+})
+
+test("command symbols come from command files and named code objects", () => {
+  const js = 'export default [{ name: "ping", code: "a", aliases: [] }, { type: "messageCreate", code: "b" }]'
+  expect(commandSymbols(doc("file:///c.ts", js)).map((s) => [s.name, s.containerName])).toEqual([
+    ["ping", "DefeatScript"],
+    ["messageCreate", "messageCreate command"],
+  ])
+  expect(commandSymbols(ds("hi"), "hello")[0]?.location.range.start).toEqual({ line: 0, character: 0 })
+  expect(commandSymbols(ds("hi"))).toEqual([])
+  expect(matchesQuery("pingPong", "ppg")).toBe(true)
+  expect(matchesQuery("ping", "gp")).toBe(false)
+})
+
+test("references, rename, workspace symbols and formatting across the workspace", async () => {
+  const dir = tempDir("lsp-refs-")
+  mkdirSync(join(dir, "commands"))
+  writeFileSync(join(dir, "commands", "ping.ds"), "$setGlobalVar[hits;1]\n$commandInfo[prefix;pong;name]")
+  writeFileSync(join(dir, "commands", "pong.js"), 'export default { name: "pong", code: "$getGlobalVar[hits]" }\n')
+  writeFileSync(join(dir, "other.js"), 'const x = { name: "pong", code: "$getGlobalVar[hits]" }\n')
+  const uri = pathToFileURL(join(dir, "commands", "main.ds")).href
+  const text = "$getGlobalVar[hits]\n$if[\n$a==1;x]"
+  const td = { textDocument: { uri } }
+  const files = (list: any[]) => list.map((l: any) => relative(dir, fileURLToPath(l.uri)).split(sep).join("/")).sort()
+  const messages = await session([
+    rpc({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(dir).href, capabilities: {} } }),
+    reply(1),
+    rpc({ method: "textDocument/didOpen", params: { textDocument: { uri, languageId: "defeatscript", text } } }),
+    rpc({ id: 2, method: "textDocument/references", params: { ...td, position: { line: 0, character: 15 } } }),
+    reply(2),
+    rpc({
+      id: 3,
+      method: "textDocument/rename",
+      params: { ...td, position: { line: 0, character: 15 }, newName: "count" },
+    }),
+    reply(3),
+    rpc({ id: 4, method: "workspace/symbol", params: { query: "p" } }),
+    reply(4),
+    rpc({ id: 5, method: "textDocument/formatting", params: { ...td, options: { tabSize: 2, insertSpaces: true } } }),
+    rpc({ id: 6, method: "textDocument/documentHighlight", params: { ...td, position: { line: 0, character: 15 } } }),
+    rpc({ id: 7, method: "textDocument/prepareRename", params: { ...td, position: { line: 0, character: 15 } } }),
+    reply(7),
+    rpc({
+      method: "workspace/didChangeConfiguration",
+      params: { settings: { defeatscript: { features: { formatting: false } } } },
+    }),
+    rpc({ id: 8, method: "textDocument/formatting", params: { ...td, options: { tabSize: 2, insertSpaces: true } } }),
+    reply(8),
+    rpc({ id: 9, method: "shutdown" }),
+    reply(9),
+    rpc({ method: "exit" }),
+  ])
+  const caps = result(messages, 1).capabilities
+  expect([caps.referencesProvider, caps.documentHighlightProvider, caps.workspaceSymbolProvider]).toEqual([
+    true,
+    true,
+    true,
+  ])
+  expect([caps.documentFormattingProvider, caps.documentRangeFormattingProvider]).toEqual([true, true])
+  expect(files(result(messages, 2))).toEqual(["commands/main.ds", "commands/ping.ds", "commands/pong.js"])
+  expect(Object.keys(result(messages, 3).changes)).toHaveLength(3)
+  expect(
+    Object.values(result(messages, 3).changes)
+      .flat()
+      .every((e: any) => e.newText === "count"),
+  ).toBe(true)
+  expect(
+    result(messages, 4)
+      .map((s: any) => s.name)
+      .sort(),
+  ).toEqual(["ping", "pong"])
+  expect(result(messages, 5)).toEqual([
+    { range: { start: { line: 2, character: 0 }, end: { line: 2, character: 0 } }, newText: "  " },
+  ])
+  expect(result(messages, 6)).toHaveLength(1)
+  expect(result(messages, 7).placeholder).toBe("hits")
+  expect(result(messages, 8)).toEqual([])
 })

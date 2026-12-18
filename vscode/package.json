@@ -376,6 +376,11 @@
           "default": false,
           "description": "%config.features.workspaceDiagnostics%"
         },
+        "defeatscript.features.formatting": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.features.formatting%"
+        },
         "defeatscript.inlayHints.argumentNames": {
           "type": "boolean",
           "default": true,

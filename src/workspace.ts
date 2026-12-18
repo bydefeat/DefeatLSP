@@ -70,13 +70,16 @@ function reexporter(base: string): boolean {
 
 export const forgetImports = () => reexports.clear()
 
+export const commandFile = (path: string, folders: readonly string[], commandFolders: readonly string[]) =>
+  folders.some((f) => commandFolders.some((c) => inside(resolve(f, c), path)))
+
 export function defeatFile(
   path: string | undefined,
   text: string,
   folders: readonly string[],
   commandFolders: readonly string[],
 ): boolean {
-  if (path && folders.some((f) => commandFolders.some((c) => inside(resolve(f, c), path)))) return true
+  if (path && commandFile(path, folders, commandFolders)) return true
   const specifiers = importsOf(text)
   if (specifiers.some((s) => PACKAGE.test(s))) return true
   return !!path && specifiers.some((s) => s.startsWith(".") && reexporter(resolve(dirname(path), s)))

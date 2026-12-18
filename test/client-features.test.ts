@@ -14,6 +14,7 @@ test("feature toggles are sent only when one is off its default, then all of the
   const off = features((k) => (k === "features.hover" ? false : undefined))
   expect(off).toEqual({ ...FEATURES, hover: false })
   expect(features((k) => k === "features.workspaceDiagnostics" || undefined)?.workspaceDiagnostics).toBe(true)
+  expect(features((k) => (k === "features.formatting" ? false : undefined))?.formatting).toBe(false)
 })
 
 const code = (text: string) => codeRanges(text).map((r) => text.slice(r.start, r.end))

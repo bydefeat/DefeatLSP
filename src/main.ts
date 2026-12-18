@@ -1,19 +1,30 @@
+import { basename } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   codeActions,
   colorPresentations,
+  commandSymbols,
   completion,
   type Doc,
   definition,
   diagnostics,
   doc,
   documentColors,
+  documentHighlights,
   documentSymbols,
   foldingRanges,
+  formatting,
   functionList,
   hover,
   inlayHints,
+  type Location,
   loadExtensions,
+  localUses,
+  matchesQuery,
+  type NameTarget,
+  type NameUse,
+  nameTargetAt,
+  nameUses,
   prepareRename,
   regions,
   rename,
@@ -22,8 +33,10 @@ import {
   signatureHelp,
   tokenModifiers,
   tokenTypes,
+  validName,
 } from "./server"
 import {
+  commandFile,
   commandFoldersOf,
   defeatFile,
   forgetImports,
@@ -52,6 +65,7 @@ const DEFAULT_FEATURES = {
   quickFixes: true,
   variables: true,
   workspaceDiagnostics: false,
+  formatting: true,
 }
 type Features = typeof DEFAULT_FEATURES
 
@@ -247,6 +261,62 @@ const withDoc = (p: any, fn: (d: Doc) => unknown) => {
   return d ? fn(d) : null
 }
 
+const commandName = (d: Doc) => {
+  const path = pathOf(d.uri)
+  return !d.script && path?.endsWith(".ds") && commandFile(path, folders, commandFolders)
+    ? basename(path, ".ds")
+    : undefined
+}
+
+async function* everyDoc(): AsyncGenerator<Doc> {
+  for (const uri of docs.keys()) {
+    const d = live(uri)
+    if (d?.text) yield d
+  }
+  for await (const f of workspaceFiles(folders)) {
+    if (isOpen(f.path)) continue
+    const d = doc(pathToFileURL(f.path).href, f.text)
+    if ((!d.script || f.text.includes("code")) && active(d)) yield d
+    await tick()
+  }
+}
+
+async function nameUsesEverywhere(t: NameTarget): Promise<NameUse[]> {
+  const out: NameUse[] = []
+  for await (const d of everyDoc()) out.push(...nameUses(d, t, commandName(d)))
+  return out
+}
+
+const references = (p: any): Location[] | Promise<Location[]> | null => {
+  const d = live(p?.textDocument?.uri)
+  if (!d) return null
+  const local = localUses(d, p.position)
+  if (local) return local
+  const t = nameTargetAt(d, p.position)
+  return t ? nameUsesEverywhere(t.target).then((list) => list.map(({ uri, range }) => ({ uri, range }))) : []
+}
+
+async function renameName(t: NameTarget, newName: string) {
+  validName(newName)
+  const list = await nameUsesEverywhere(t)
+  if (list.some((u) => !u.renamable))
+    throw new Error(
+      `"${t.name}" is also written where it cannot be renamed safely (a .ds file name or an escaped string)`,
+    )
+  const changes: Record<string, { range: unknown; newText: string }[]> = {}
+  for (const u of list) changes[u.uri] = [...(changes[u.uri] ?? []), { range: u.range, newText: newName }]
+  return { changes }
+}
+
+async function workspaceSymbols(query: string) {
+  const out: ReturnType<typeof commandSymbols> = []
+  for await (const d of everyDoc()) {
+    for (const s of commandSymbols(d, commandName(d))) if (matchesQuery(s.name, query)) out.push(s)
+    if (out.length >= 1000) break
+  }
+  return out
+}
+
 const requests: Record<string, (p: any) => unknown> = {
   initialize: (p) => {
     const options = p?.initializationOptions
@@ -277,6 +347,11 @@ const requests: Record<string, (p: any) => unknown> = {
         colorProvider: true,
         documentSymbolProvider: true,
         renameProvider: { prepareProvider: true },
+        referencesProvider: true,
+        documentHighlightProvider: true,
+        workspaceSymbolProvider: true,
+        documentFormattingProvider: true,
+        documentRangeFormattingProvider: true,
         inlayHintProvider: true,
         workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
       },
@@ -302,9 +377,27 @@ const requests: Record<string, (p: any) => unknown> = {
   "textDocument/colorPresentation": (p) =>
     features.colors ? withDoc(p, (d) => colorPresentations(d, p.color, p.range)) : [],
   "textDocument/documentSymbol": (p) => withDoc(p, documentSymbols),
-  "textDocument/prepareRename": (p) => at(p, prepareRename) ?? (defaultRename ? { defaultBehavior: true } : null),
+  "textDocument/prepareRename": (p) =>
+    at(p, prepareRename) ??
+    at(p, (d, pos) => {
+      const t = nameTargetAt(d, pos)
+      return t && { range: t.range, placeholder: t.target.name }
+    }) ??
+    (defaultRename ? { defaultBehavior: true } : null),
   "textDocument/inlayHint": (p) => (argumentNames ? withDoc(p, (d) => inlayHints(d, p?.range)) : []),
-  "textDocument/rename": (p) => withDoc(p, (d) => rename(d, p.position, p.newName)),
+  "textDocument/rename": (p) =>
+    withDoc(p, (d) => {
+      const local = rename(d, p.position, p.newName)
+      if (local) return local
+      const t = nameTargetAt(d, p.position)
+      return t ? renameName(t.target, p.newName) : null
+    }),
+  "textDocument/references": references,
+  "textDocument/documentHighlight": (p) => at(p, (d, pos) => documentHighlights(d, pos, commandName(d))),
+  "workspace/symbol": (p) => workspaceSymbols(typeof p?.query === "string" ? p.query : ""),
+  "textDocument/formatting": (p) => (features.formatting ? withDoc(p, (d) => formatting(d, p?.options)) : []),
+  "textDocument/rangeFormatting": (p) =>
+    features.formatting ? withDoc(p, (d) => formatting(d, p?.options, p?.range)) : [],
   "workspace/executeCommand": (p) => {
     if (p?.command === RELOAD) return reloadExtensions()
     throw new Error(`Unknown command ${p?.command}`)

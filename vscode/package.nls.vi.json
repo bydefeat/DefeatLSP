@@ -29,6 +29,7 @@
   "config.features.quickFixes": "Đề xuất sửa nhanh cho các chẩn đoán.",
   "config.features.variables": "Kiểm tra và gợi ý biến.",
   "config.features.workspaceDiagnostics": "Báo lỗi trong mọi tệp DefeatScript của không gian làm việc, không chỉ các tệp đang mở.",
+  "config.features.formatting": "Định dạng mã DefeatScript: thụt lề điều kiện và chú thích `$c[ ]` theo độ lồng, bỏ khoảng trắng cuối dòng của chúng. Văn bản đi vào kết quả không bao giờ bị đổi.",
   "config.inlayHints.argumentNames": "Hiện tên đối số trước các đối số của lời gọi hàm nhận nhiều hơn một đối số. VS Code chỉ hiện gợi ý nội tuyến khi `editor.inlayHints.enabled` cho phép.",
   "config.richPresence.enabled": "Hiện \"Đang chỉnh sửa một tệp DefeatScript\" làm hoạt động Discord của bạn. Cần defeatscript.richPresence.clientId và ứng dụng Discord trên máy tính.",
   "config.richPresence.clientId": "Application id của một ứng dụng Discord (từ Discord Developer Portal), tên của nó được Discord hiện làm hoạt động. Rich Presence tắt khi mục này trống.",

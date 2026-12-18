@@ -664,7 +664,7 @@ const targetAt = (d: Doc, pos: Position): Target | undefined => {
   return undefined
 }
 
-function occurrences(d: Doc, t: Target): Span[] | undefined {
+function uses(t: Target): { spans: Span[]; unsafe: boolean } | undefined {
   const ast = astOf(t.r.source)
   if (!ast) return undefined
   const spans: Span[] = []
@@ -689,8 +689,13 @@ function occurrences(d: Doc, t: Target): Span[] | undefined {
     })
     return true
   })
-  if (unsafe || spans.some((s) => !verbatim(d, t.r, s.start, s.end))) return undefined
-  return spans
+  return { spans, unsafe }
+}
+
+function occurrences(d: Doc, t: Target): Span[] | undefined {
+  const found = uses(t)
+  if (!found || found.unsafe || found.spans.some((s) => !verbatim(d, t.r, s.start, s.end))) return undefined
+  return found.spans
 }
 
 const RENAMABLE = /^[^\s;[\]\\$"'`]+$/
@@ -705,7 +710,7 @@ export function rename(d: Doc, pos: Position, newName: string) {
   const t = targetAt(d, pos)
   const spans = t && occurrences(d, t)
   if (!t || !spans) return null
-  if (!RENAMABLE.test(newName)) throw new Error(`"${newName}" cannot be a name: no spaces, ; [ ] \\ $ or quotes`)
+  validName(newName)
   return {
     changes: {
       [d.uri]: spans.map((s) => ({ range: rangeOf(d, t.r, s.start, s.end), newText: newName })),
@@ -888,4 +893,216 @@ export function codeActions(d: Doc, diagnostics: readonly Diagnostic[], only?: r
       return []
     }
   })
+}
+
+export interface TextEdit {
+  range: Range
+  newText: string
+}
+
+export interface FormattingOptions {
+  tabSize?: number
+  insertSpaces?: boolean
+}
+
+const BLANK = /[ \t]/
+
+function freeWhitespace(r: Region, ast: readonly Part[]): { free: Uint8Array; blocks: [number, number][] } {
+  const free = new Uint8Array(r.source.length + 1)
+  const blocks: [number, number][] = []
+  const mark = (start: number, end: number) => free.fill(1, start, end)
+  walk(ast, (call) => {
+    const def = defOf(call.name)
+    const l = layout(call)
+    if (l.open !== undefined && l.close !== undefined) blocks.push([l.open, l.close])
+    if (def?.ignoreArgs) {
+      if (builtin(call.name, COMMENT) && l.open !== undefined && l.close !== undefined) mark(l.open + 1, l.close)
+      return false
+    }
+    const specs = def?.args ?? []
+    const last = specs.at(-1)
+    ;(call.args ?? []).forEach((parts, i) => {
+      const spec = i < specs.length ? specs[i] : last?.isRest ? last : undefined
+      if (!spec || !CONDITION_KINDS.has(spec.kind)) return
+      const { operands } = conditionParts(r.source, parts)
+      if (!operands.length) return
+      for (const p of parts) if (p.kind === "text") mark(p.span.start, p.span.end)
+      for (const o of operands) if (o.quoted) free.fill(0, o.span.start, o.span.end)
+    })
+    return true
+  })
+  const src = r.source
+  for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 92) free[++i] = 0
+  return { free, blocks }
+}
+
+export function formatting(d: Doc, options: FormattingOptions = {}, range?: Range): TextEdit[] {
+  const size = Math.max(1, Math.min(16, Math.floor(options.tabSize ?? 2) || 2))
+  const unit = options.insertSpaces === false ? "\t" : " ".repeat(size)
+  const edits: TextEdit[] = []
+  for (const r of regions(d)) {
+    const ast = astOf(r.source)
+    if (!ast) continue
+    const src = r.source
+    const { free, blocks } = freeWhitespace(r, ast)
+    const open = (r.map[0] as number) - 1
+    const lineStart = d.script ? d.text.lastIndexOf("\n", open) + 1 : 0
+    const base = d.script ? (/^[ \t]*/.exec(d.text.slice(lineStart, open + 1))?.[0] ?? "") : ""
+    const ok = (start: number, end: number) =>
+      free.subarray(start, end).every((x) => x === 1) && verbatim(d, r, start, end)
+    const edit = (start: number, end: number, newText: string) => {
+      if (src.slice(start, end) === newText) return
+      const at = rangeOf(d, r, start, end)
+      if (range && (at.start.line < range.start.line || at.start.line > range.end.line)) return
+      edits.push({ range: at, newText })
+    }
+    for (let k = 0; k < src.length; k++) {
+      if (src[k] !== "\n" || !/[\n\r]/.test(d.text[r.map[k] as number] ?? "") || !free[k]) continue
+      let end = k
+      if (src[end - 1] === "\r") end--
+      let start = end
+      while (start > 0 && BLANK.test(src[start - 1] as string)) start--
+      if (start < end && src[start - 1] !== "\n" && ok(start, end)) edit(start, end, "")
+      let m = k + 1
+      while (m < src.length && BLANK.test(src[m] as string)) m++
+      if (m >= src.length || !ok(k + 1, m)) continue
+      if (src[m] === "\n" || src[m] === "\r") {
+        edit(k + 1, m, "")
+        continue
+      }
+      const depth = blocks.filter(([a, b]) => a < m && m < b).length
+      edit(k + 1, m, base + unit.repeat(depth))
+    }
+  }
+  return edits
+}
+
+export interface Location {
+  uri: string
+  range: Range
+}
+
+export type NameTarget = { kind: "stored"; scope: string; name: string } | { kind: "command"; name: string }
+
+export interface NameUse extends Location {
+  renamable: boolean
+}
+
+const STORED = /^\$(?:set|get|delete)(Global|User|Guild)Var$/
+const COMMAND_INFO = new Set(["$commandInfo"])
+
+const storedScope = (name: string) => (meta.get(name)?.builtin ? STORED.exec(name)?.[1] : undefined)
+
+function nameArgOf(src: string, call: Call, l: Layout): { target: NameTarget; span: Span } | undefined {
+  const scope = storedScope(call.name)
+  const command = builtin(call.name, COMMAND_INFO)
+  if (!scope && !command) return undefined
+  const n = nameArg(src, call, l, command ? 1 : 0)
+  if (!n) return undefined
+  return { target: scope ? { kind: "stored", scope, name: n.name } : { kind: "command", name: n.name }, span: n.span }
+}
+
+const commandLiterals = (d: Doc): Literal[] => {
+  const seen = new Map<number, Literal>()
+  for (const r of regions(d)) if (r.name?.value) seen.set(r.name.start, r.name)
+  return [...seen.values()]
+}
+
+export function nameTargetAt(d: Doc, pos: Position): { target: NameTarget; range: Range } | undefined {
+  const target = offsetAt(d.text, pos)
+  if (d.script)
+    for (const lit of commandLiterals(d))
+      if (target >= lit.start && target <= lit.end)
+        return { target: { kind: "command", name: lit.value }, range: docRange(d, lit.start, lit.end) }
+  const at = locate(d, pos)
+  const ast = at && astOf(at.r.source)
+  if (!at || !ast) return undefined
+  for (const call of callsAt(ast, at.off).reverse()) {
+    const found = nameArgOf(at.r.source, call, layout(call))
+    if (found && at.off >= found.span.start && at.off <= found.span.end)
+      return { target: found.target, range: rangeOf(d, at.r, found.span.start, found.span.end) }
+  }
+  return undefined
+}
+
+const sameTarget = (a: NameTarget, b: NameTarget) =>
+  a.kind === b.kind && a.name === b.name && (a.kind !== "stored" || a.scope === (b as typeof a).scope)
+
+export function nameUses(d: Doc, t: NameTarget, commandFile?: string): NameUse[] {
+  const out: NameUse[] = []
+  if (t.kind === "command" && commandFile === t.name && !d.script)
+    out.push({ uri: d.uri, range: docRange(d, 0, 0), renamable: false })
+  if (t.kind === "command" && d.script)
+    for (const lit of commandLiterals(d))
+      if (lit.value === t.name)
+        out.push({
+          uri: d.uri,
+          range: docRange(d, lit.start, lit.end),
+          renamable: d.text.slice(lit.start, lit.end) === lit.value,
+        })
+  for (const r of regions(d)) {
+    const ast = astOf(r.source)
+    if (!ast) continue
+    walk(ast, (call) => {
+      if (defOf(call.name)?.ignoreArgs) return false
+      const found = call.args ? nameArgOf(r.source, call, layout(call)) : undefined
+      if (found && sameTarget(found.target, t))
+        out.push({
+          uri: d.uri,
+          range: rangeOf(d, r, found.span.start, found.span.end),
+          renamable: verbatim(d, r, found.span.start, found.span.end),
+        })
+      return true
+    })
+  }
+  return out
+}
+
+export function localUses(d: Doc, pos: Position): Location[] | undefined {
+  const t = targetAt(d, pos)
+  const found = t && uses(t)
+  if (!t || !found) return undefined
+  return found.spans.map((s) => ({ uri: d.uri, range: rangeOf(d, t.r, s.start, s.end) }))
+}
+
+export function documentHighlights(d: Doc, pos: Position, commandFile?: string): { range: Range }[] {
+  const local = localUses(d, pos)
+  if (local) return local.map(({ range }) => ({ range }))
+  const t = nameTargetAt(d, pos)
+  return t ? nameUses(d, t.target, commandFile).map(({ range }) => ({ range })) : []
+}
+
+export const validName = (name: string) => {
+  if (!RENAMABLE.test(name)) throw new Error(`"${name}" cannot be a name: no spaces, ; [ ] \\ $ or quotes`)
+}
+
+export interface SymbolInformation {
+  name: string
+  kind: number
+  location: Location
+  containerName?: string
+}
+
+export function commandSymbols(d: Doc, commandFile?: string): SymbolInformation[] {
+  if (!d.script)
+    return commandFile
+      ? [{ name: commandFile, kind: 12, location: { uri: d.uri, range: docRange(d, 0, 0) }, containerName: "command" }]
+      : []
+  const seen = new Set<string>()
+  return documentSymbols(d).flatMap((s) => {
+    const key = `${s.name}\0${s.selectionRange.start.line}:${s.selectionRange.start.character}`
+    if (s.name === "code" || seen.has(key)) return []
+    seen.add(key)
+    return [{ name: s.name, kind: s.kind, location: { uri: d.uri, range: s.selectionRange }, containerName: s.detail }]
+  })
+}
+
+export const matchesQuery = (name: string, query: string) => {
+  const lower = name.toLowerCase()
+  let at = 0
+  for (const c of query.toLowerCase()) {
+    at = lower.indexOf(c, at) + 1
+    if (!at) return false
+  }
+  return true
 }
