@@ -1,6 +1,6 @@
 {
   "name": "@bydefeat/defeat.lsp",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Language server for DefeatScript (LSP over stdio)",
   "type": "module",
   "license": "LGPL-3.0-or-later",
