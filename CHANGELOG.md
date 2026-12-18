@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
+- Built with DefeatScript 1.6.0: completion, hover, signatures and checks know `$t`, `$bulkBan`, onboarding, welcome screen, SKU and test entitlement functions.
 - Inlay hints (`textDocument/inlayHint`): the parameter name before each argument of a call to a function with more than one argument, such as `$sendMessage[id: 123;content: hi]`. Names come from the parameters of the function's `run`. An argument that is empty or already reads as its name gets none. Setting `defeatscript.inlayHints.argumentNames` (default `true`), in VS Code and as `inlayHints.argumentNames` for other editors.
 - The server is published to npm as `@bydefeat/defeat.lsp`, with the command `defeat-lsp` (LSP over stdio; `--stdio` is accepted). `npx -y @bydefeat/defeat.lsp --stdio` runs it without installing. Needs Node.js 22.13 or later.
 - VS Code extension: Marketplace keywords, homepage, issue link, banner and the Linters category. The release also publishes to Open VSX once a token is set up.
