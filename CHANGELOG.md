@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
+- Built with DefeatScript 1.7.1.
 - References, highlights and rename of command names match the command type as well as the name, like `$commandInfo[type;name]` at runtime: a `messageCreate` and an `interactionCreate` command named `ping` are no longer renamed together. Commands without `type:` and `.ds` command files are `messageCreate`; a `$commandInfo` whose type is not plain text matches every type and blocks rename.
 - Workspace symbols keep each file's commands until its modification time or size changes, so repeated queries no longer read and parse the whole workspace. Watched-file, command folder and workspace folder changes drop the cache.
 
