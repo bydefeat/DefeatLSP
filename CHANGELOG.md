@@ -3,7 +3,6 @@
 ## 1.3.0
 
 - Built with DefeatScript 1.7.0: knows `$searchMessages` and `$searchMessagesCount`.
-
 - References and document highlights: variables and local functions within their code region, stored variables (`$setGlobalVar`, `$getUserVar`, `$deleteGuildVar`, ... per scope) and command names (`name:`, `$commandInfo`, `.ds` command files) across open files and the workspace.
 - Rename covers stored variables and command names across the workspace; refused when a use is escaped in a string or the command is a `.ds` file.
 - Workspace symbols: the commands of every `.ds` command file and TS/JS `code:` object.
