@@ -982,7 +982,8 @@ export interface Location {
   range: Range
 }
 
-export type NameTarget = { kind: "stored"; scope: string; name: string } | { kind: "command"; name: string }
+export type NameTarget =
+  { kind: "stored"; scope: string; name: string } | { kind: "command"; type?: string; name: string }
 
 export interface NameUse extends Location {
   renamable: boolean
@@ -990,6 +991,7 @@ export interface NameUse extends Location {
 
 const STORED = /^\$(?:set|get|delete)(Global|User|Guild)Var$/
 const COMMAND_INFO = new Set(["$commandInfo"])
+const COMMAND_TYPE = "messageCreate"
 
 const storedScope = (name: string) => (meta.get(name)?.builtin ? STORED.exec(name)?.[1] : undefined)
 
@@ -999,12 +1001,16 @@ function nameArgOf(src: string, call: Call, l: Layout): { target: NameTarget; sp
   if (!scope && !command) return undefined
   const n = nameArg(src, call, l, command ? 1 : 0)
   if (!n) return undefined
-  return { target: scope ? { kind: "stored", scope, name: n.name } : { kind: "command", name: n.name }, span: n.span }
+  const target: NameTarget = scope
+    ? { kind: "stored", scope, name: n.name }
+    : { kind: "command", type: nameArg(src, call, l, 0)?.name, name: n.name }
+  return { target, span: n.span }
 }
 
-const commandLiterals = (d: Doc): Literal[] => {
-  const seen = new Map<number, Literal>()
-  for (const r of regions(d)) if (r.name?.value) seen.set(r.name.start, r.name)
+const commandLiterals = (d: Doc): (Literal & { type: string })[] => {
+  const seen = new Map<number, Literal & { type: string }>()
+  for (const r of regions(d))
+    if (r.name?.value) seen.set(r.name.start, { ...r.name, type: r.type?.value ?? COMMAND_TYPE })
   return [...seen.values()]
 }
 
@@ -1013,7 +1019,7 @@ export function nameTargetAt(d: Doc, pos: Position): { target: NameTarget; range
   if (d.script)
     for (const lit of commandLiterals(d))
       if (target >= lit.start && target <= lit.end)
-        return { target: { kind: "command", name: lit.value }, range: docRange(d, lit.start, lit.end) }
+        return { target: { kind: "command", type: lit.type, name: lit.value }, range: docRange(d, lit.start, lit.end) }
   const at = locate(d, pos)
   const ast = at && astOf(at.r.source)
   if (!at || !ast) return undefined
@@ -1025,20 +1031,26 @@ export function nameTargetAt(d: Doc, pos: Position): { target: NameTarget; range
   return undefined
 }
 
+const sameType = (a?: string, b?: string) => a === undefined || b === undefined || a === b
+
+const known = (t: NameTarget) => t.kind === "stored" || t.type !== undefined
+
 const sameTarget = (a: NameTarget, b: NameTarget) =>
-  a.kind === b.kind && a.name === b.name && (a.kind !== "stored" || a.scope === (b as typeof a).scope)
+  a.kind === b.kind &&
+  a.name === b.name &&
+  (a.kind === "stored" ? a.scope === (b as typeof a).scope : sameType(a.type, (b as typeof a).type))
 
 export function nameUses(d: Doc, t: NameTarget, commandFile?: string): NameUse[] {
   const out: NameUse[] = []
-  if (t.kind === "command" && commandFile === t.name && !d.script)
+  if (t.kind === "command" && commandFile === t.name && !d.script && sameType(t.type, COMMAND_TYPE))
     out.push({ uri: d.uri, range: docRange(d, 0, 0), renamable: false })
   if (t.kind === "command" && d.script)
     for (const lit of commandLiterals(d))
-      if (lit.value === t.name)
+      if (lit.value === t.name && sameType(t.type, lit.type))
         out.push({
           uri: d.uri,
           range: docRange(d, lit.start, lit.end),
-          renamable: d.text.slice(lit.start, lit.end) === lit.value,
+          renamable: known(t) && d.text.slice(lit.start, lit.end) === lit.value,
         })
   for (const r of regions(d)) {
     const ast = astOf(r.source)
@@ -1050,7 +1062,7 @@ export function nameUses(d: Doc, t: NameTarget, commandFile?: string): NameUse[]
         out.push({
           uri: d.uri,
           range: rangeOf(d, r, found.span.start, found.span.end),
-          renamable: verbatim(d, r, found.span.start, found.span.end),
+          renamable: known(t) && known(found.target) && verbatim(d, r, found.span.start, found.span.end),
         })
       return true
     })

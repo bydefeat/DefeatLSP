@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative, sep } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -36,7 +36,7 @@ import {
   tokenTypes,
   useFunctions,
 } from "../src/server"
-import { defeatFile, scanned, workspaceFiles } from "../src/workspace"
+import { cachedFiles, defeatFile, readSource, scanned, workspaceFiles } from "../src/workspace"
 
 const ds = (text: string) => doc("file:///f.ds", text)
 const pos = (text: string, needle: string, delta = 0) => positionAt(text, text.indexOf(needle) + delta)
@@ -539,6 +539,35 @@ test("workspaceFiles reads source files, skipping dependencies, output, hidden f
   expect(scanned(join(dir, "src/d.d.ts"), dir)).toBe(false)
 })
 
+test("cachedFiles reads a file again only when it changes", async () => {
+  const dir = tempDir("lsp-cache-")
+  writeFileSync(join(dir, "a.ds"), "one")
+  writeFileSync(join(dir, "b.ds"), "two")
+  const reads: string[] = []
+  const get = cachedFiles(
+    (_, text) => text.toUpperCase(),
+    (path, max) => {
+      reads.push(relative(dir, path))
+      return readSource(path, max)
+    },
+  )
+  const all = async () => {
+    const out: string[] = []
+    for await (const f of workspaceFiles([dir], {}, get)) out.push(f.text)
+    return out
+  }
+  expect(await all()).toEqual(["ONE", "TWO"])
+  expect(await all()).toEqual(["ONE", "TWO"])
+  expect(reads).toEqual(["a.ds", "b.ds"])
+  writeFileSync(join(dir, "b.ds"), "six")
+  utimesSync(join(dir, "b.ds"), new Date(), new Date(Date.now() + 60_000))
+  expect(await all()).toEqual(["ONE", "SIX"])
+  expect(reads).toEqual(["a.ds", "b.ds", "b.ds"])
+  get.clear()
+  await all()
+  expect(reads).toHaveLength(5)
+})
+
 const frame = (body: string) => `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
 const rpc = (msg: object) => frame(JSON.stringify({ jsonrpc: "2.0", ...msg }))
 type Wait = { until: (m: any) => boolean }
@@ -589,6 +618,40 @@ const open = (uri: string, text: string, languageId = "defeatscript") =>
 const end = [rpc({ id: 999, method: "shutdown" }), reply(999), rpc({ method: "exit" })]
 const published = (messages: any[], uri: string) =>
   messages.filter((m) => m.method === "textDocument/publishDiagnostics" && m.params.uri === uri)
+
+test("workspace symbols pick up changed and watched files", async () => {
+  const dir = tempDir("lsp-symbols-")
+  mkdirSync(join(dir, "commands"))
+  const file = join(dir, "commands", "pong.js")
+  writeFileSync(file, 'export default { name: "pong", code: "hi" }\n')
+  const query = (id: number) => rpc({ id, method: "workspace/symbol", params: { query: "" } })
+  const messages = await session([
+    rpc({ id: 1, method: "initialize", params: { rootUri: pathToFileURL(dir).href, capabilities: {} } }),
+    reply(1),
+    query(2),
+    reply(2),
+    () => {
+      writeFileSync(file, 'export default { name: "pang", code: "hi" }\n')
+      utimesSync(file, new Date(), new Date(Date.now() + 60_000))
+      return query(3)
+    },
+    reply(3),
+    () => {
+      writeFileSync(join(dir, "commands", "ping.ds"), "hi")
+      return rpc({
+        method: "workspace/didChangeWatchedFiles",
+        params: { changes: [{ uri: pathToFileURL(join(dir, "commands", "ping.ds")).href, type: 1 }] },
+      })
+    },
+    query(4),
+    reply(4),
+    ...end,
+  ])
+  const names = (id: number) => result(messages, id).map((x: any) => x.name)
+  expect(names(2)).toEqual(["pong"])
+  expect(names(3)).toEqual(["pang"])
+  expect(names(4)).toEqual(["ping", "pang"])
+})
 
 test("the server advertises the new capabilities and answers their requests", async () => {
   const text = "$sendd[x]\n$if[a == b;\n  $color[#fff];\n  no\n]"
@@ -1013,16 +1076,42 @@ test("references and highlights of variables, stored variables and command names
   const at = nameTargetAt(d, pos(text, "xp;1"))
   expect(at?.target).toEqual({ kind: "stored", scope: "User", name: "xp" })
   expect(nameUses(d, at?.target as any).map((u) => u.range.start)).toEqual([pos(text, "xp;1"), pos(text, "xp]")])
-  const js = 'export default { name: "ping", code: "$commandInfo[prefix;ping;name] $commandInfo[prefix;pong]" }'
+  const js = 'export default { name: "ping", code: "$commandInfo[messageCreate;ping;name] $commandInfo[prefix;pong]" }'
   const j = doc("file:///c.ts", js)
   const cmd = nameTargetAt(j, pos(js, "ping"))
-  expect(cmd?.target).toEqual({ kind: "command", name: "ping" })
+  expect(cmd?.target).toEqual({ kind: "command", type: "messageCreate", name: "ping" })
   expect(nameUses(j, cmd?.target as any).map((u) => [u.range.start, u.renamable])).toEqual([
     [pos(js, "ping"), true],
     [pos(js, "ping;name"), true],
   ])
   expect(nameUses(ds("$commandInfo[prefix;ping]"), { kind: "command", name: "ping" }, "ping")).toHaveLength(2)
   expect(documentHighlights(d, pos(text, "Var"))).toEqual([])
+})
+
+test("command names are told apart by command type", () => {
+  const js =
+    'export default [{ type: "messageCreate", name: "ping", code: "$commandInfo[interactionCreate;ping;name]" },' +
+    ' { type: "interactionCreate", name: "ping", code: "$commandInfo[messageCreate;ping] $commandInfo[$get[t];ping]" }]'
+  const j = doc("file:///c.ts", js)
+  const message = nameTargetAt(j, pos(js, "ping"))
+  expect(message?.target).toEqual({ kind: "command", type: "messageCreate", name: "ping" })
+  const nth = (needle: string, n: number) => positionAt(js, js.split(needle, n + 1).join(needle).length)
+  expect(nameUses(j, message?.target as any).map((u) => [u.range.start, u.renamable])).toEqual([
+    [pos(js, "ping"), true],
+    [nth("ping]", 0), true],
+    [nth("ping]", 1), false],
+  ])
+  const slash = nameTargetAt(j, pos(js, "ping;name"))
+  expect(slash?.target).toEqual({ kind: "command", type: "interactionCreate", name: "ping" })
+  expect(nameUses(j, slash?.target as any).map((u) => u.range.start)).toEqual([
+    nth("ping", 2),
+    pos(js, "ping;name"),
+    nth("ping]", 1),
+  ])
+  expect(documentHighlights(j, pos(js, "ping;name"))).toHaveLength(3)
+  const file = ds("$commandInfo[messageCreate;ping] $commandInfo[interactionCreate;ping]")
+  expect(nameUses(file, { kind: "command", type: "messageCreate", name: "ping" }, "ping")).toHaveLength(2)
+  expect(nameUses(file, { kind: "command", type: "interactionCreate", name: "ping" }, "ping")).toHaveLength(1)
 })
 
 test("command symbols come from command files and named code objects", () => {

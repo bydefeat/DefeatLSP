@@ -49,6 +49,27 @@ export function readSource(path: string, maxBytes = MAX_BYTES): string | undefin
   }
 }
 
+export function cachedFiles<T>(make: (path: string, text: string) => T, read = readSource) {
+  const cache = new Map<string, { stamp: string; value: T | undefined }>()
+  const get = (path: string, maxBytes = MAX_BYTES): T | undefined => {
+    let stamp: string
+    try {
+      const s = statSync(path)
+      stamp = `${s.mtimeMs}:${s.size}`
+    } catch {
+      cache.delete(path)
+      return undefined
+    }
+    const hit = cache.get(path)
+    if (hit?.stamp === stamp) return hit.value
+    const text = read(path, maxBytes)
+    const value = text === undefined ? undefined : make(path, text)
+    cache.set(path, { stamp, value })
+    return value
+  }
+  return Object.assign(get, { clear: () => cache.clear() })
+}
+
 function reexporter(base: string): boolean {
   let hit = reexports.get(base)
   if (hit !== undefined) return hit
@@ -85,10 +106,11 @@ export function defeatFile(
   return !!path && specifiers.some((s) => s.startsWith(".") && reexporter(resolve(dirname(path), s)))
 }
 
-export async function* workspaceFiles(
+export async function* workspaceFiles<T = string>(
   roots: readonly string[],
   limits: ScanLimits = {},
-): AsyncGenerator<{ path: string; text: string }> {
+  read: (path: string, maxBytes: number) => T | undefined = readSource as (path: string, maxBytes: number) => T,
+): AsyncGenerator<{ path: string; text: T }> {
   const maxFiles = limits.maxFiles ?? 2000
   const maxBytes = limits.maxBytes ?? MAX_BYTES
   let count = 0
@@ -104,7 +126,7 @@ export async function* workspaceFiles(
         continue
       }
       if (!e.isFile() || !scanned(basename(path))) continue
-      const text = readSource(path, maxBytes)
+      const text = read(path, maxBytes)
       if (text === undefined) continue
       if (count++ >= maxFiles) return limits.onLimit?.()
       yield { path, text }

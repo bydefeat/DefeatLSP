@@ -36,6 +36,7 @@ import {
   validName,
 } from "./server"
 import {
+  cachedFiles,
   commandFile,
   commandFoldersOf,
   defeatFile,
@@ -194,6 +195,7 @@ const useCommandFolders = (value: unknown) => {
   const next = commandFoldersOf(value)
   const changed = next.join("\0") !== commandFolders.join("\0")
   commandFolders = next
+  if (changed) fileSymbols.clear()
   return changed
 }
 
@@ -308,11 +310,25 @@ async function renameName(t: NameTarget, newName: string) {
   return { changes }
 }
 
+const fileSymbols = cachedFiles((path, text) => {
+  const d = doc(pathToFileURL(path).href, text)
+  return (!d.script || text.includes("code")) && active(d) ? commandSymbols(d, commandName(d)) : []
+})
+
 async function workspaceSymbols(query: string) {
   const out: ReturnType<typeof commandSymbols> = []
-  for await (const d of everyDoc()) {
-    for (const s of commandSymbols(d, commandName(d))) if (matchesQuery(s.name, query)) out.push(s)
-    if (out.length >= 1000) break
+  const add = (list: typeof out) => {
+    for (const s of list) if (matchesQuery(s.name, query)) out.push(s)
+    return out.length >= 1000
+  }
+  for (const uri of docs.keys()) {
+    const d = live(uri)
+    if (d?.text && add(commandSymbols(d, commandName(d)))) return out
+  }
+  for await (const f of workspaceFiles(folders, {}, fileSymbols)) {
+    if (isOpen(f.path)) continue
+    if (add(f.text)) break
+    await tick()
   }
   return out
 }
@@ -447,6 +463,7 @@ const notifications: Record<string, (p: any) => void> = {
     const removed = new Set((p?.event?.removed ?? []).map((f: any) => pathOf(f?.uri)))
     const added = (p?.event?.added ?? []).map((f: any) => pathOf(f?.uri)).filter(Boolean) as string[]
     folders = [...folders.filter((f) => !removed.has(f)), ...added]
+    fileSymbols.clear()
     if (features.workspaceDiagnostics) {
       clearDisk()
       void scanWorkspace()
@@ -454,6 +471,7 @@ const notifications: Record<string, (p: any) => void> = {
   },
   "workspace/didChangeWatchedFiles": (p) => {
     forgetImports()
+    fileSymbols.clear()
     for (const [uri, d] of docs) if (d.script) publish(uri)
     for (const change of p?.changes ?? []) {
       const path = pathOf(change?.uri)
