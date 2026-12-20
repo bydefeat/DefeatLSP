@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+
+- Built with DefeatScript 1.8.0: completion, hover, signatures and checks know `$addCollapsible`, `$addCollapsibleItem`, `$addOverflowMenu`, `$addMenuGroup`, `$addMenuItem`, `$isMenuItem`, `$addColorPicker` and the size argument of `$addThumbnail`.
+
 ## 1.3.1
 
 - Built with DefeatScript 1.7.1.
